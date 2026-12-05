@@ -227,6 +227,8 @@
       <button class="stab" data-dtab="contract" onclick="loadDeepTab('contract')">②③ 미들웨어 & API 계약서</button>
       <button class="stab" data-dtab="db" onclick="loadDeepTab('db')">④ 실시간 DB & SQL</button>
       <button class="stab" data-dtab="outbound" onclick="loadDeepTab('outbound')">⑤ 외부·업로드·테스트</button>
+      <button class="stab" data-dtab="testmap" onclick="loadDeepTab('testmap')">테스트 지도</button>
+      <button class="stab" data-dtab="envflow" onclick="loadDeepTab('envflow')">환경변수 흐름</button>
     </div>
     <div class="studio-body" id="deepBody">불러오는 중...</div>
   </div>
@@ -293,6 +295,11 @@
         <button class="btn" onclick="clearLiveErrors()"> 전체 해소</button>
         <button class="btn" onclick="closeStudioModal('liveErrBg')">닫기 (ESC)</button>
       </div>
+    </div>
+    <div class="studio-tabs">
+      <button class="stab active" data-ltab="errors" onclick="loadLiveTab('errors')">에러</button>
+      <button class="stab" data-ltab="logs" onclick="loadLiveTab('logs')">로그 수준별</button>
+      <button class="stab" data-ltab="config" onclick="loadLiveTab('config')">로깅 설정</button>
     </div>
     <div class="studio-body" id="liveErrBody">불러오는 중...</div>
   </div>

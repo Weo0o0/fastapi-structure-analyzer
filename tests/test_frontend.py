@@ -145,6 +145,65 @@ class UiFixStringTests(unittest.TestCase):
         self.assertNotIn("max-width: 720px", text)
 
 
+class Day4UiStringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (REPO / "devtools/frontend/index.html").read_text(encoding="utf-8")
+        cls.css = (REPO / "devtools/frontend/css/studio.css").read_text(encoding="utf-8")
+        cls.js = (REPO / "devtools/frontend/js/studio.js").read_text(encoding="utf-8")
+
+    def test_u1_day4_css_has_no_hex_literals(self):
+        added = self.css.split("/* day4:start */", 1)[1].split("/* day4:end */", 1)[0]
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", added))
+
+    def test_u2_day4_render_strings_have_no_emoji(self):
+        added = "\n".join((
+            self.js.split("function renderTestMap(", 1)[1].split("function renderEnvFlow(", 1)[0],
+            self.js.split("function renderEnvFlow(", 1)[1].split("/* ================== API 추적", 1)[0],
+            self.js.split("function renderLiveLogs(", 1)[1].split("function renderLiveLogConfig(", 1)[0],
+            self.js.split("function renderLiveLogConfig(", 1)[1].split("const _stOrigRenderAll", 1)[0],
+        ))
+        self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", added))
+
+    def test_u3_no_external_resources(self):
+        for content in (self.html, self.css, self.js):
+            self.assertIsNone(re.search(r"(?:<script[^>]+src|<link[^>]+href|@import|url\()\s*['\"]?https?://", content, re.I))
+
+    def test_u4_deep_tab_selector_is_modal_scoped(self):
+        body = self.js.split("async function loadDeepTab(", 1)[1].split("function setAuthFilter", 1)[0]
+        self.assertIn('querySelectorAll("#deepBg .stab")', body)
+        self.assertNotIn('querySelectorAll(".stab")', body)
+
+    def test_u5_render_page_rules_remain_covered(self):
+        self.assertIn("test_no_inline_script_or_markers_left", RenderPageTests.__dict__)
+        self.assertIn("test_every_asset_resolves", RenderPageTests.__dict__)
+
+    def test_testmap_and_envflow_screens(self):
+        self.assertIn('data-dtab="testmap"', self.html)
+        self.assertIn('data-dtab="envflow"', self.html)
+        self.assertIn('typeIcon(\'test\')', self.js)
+        self.assertIn("function renderTestMap(", self.js)
+        self.assertIn('class="flow-wrap"', self.js)
+        self.assertIn("컨테이너 안의 localhost는 자기 자신", self.js)
+
+    def test_log_tabs_filters_polling_and_escaped_render(self):
+        for tab in ('data-ltab="errors"', 'data-ltab="logs"', 'data-ltab="config"'):
+            self.assertIn(tab, self.html)
+        self.assertIn('class="seg-toggle"', self.js)
+        self.assertIn('LIVE_TAB === "logs"', self.js)
+        self.assertIn("function renderLiveLogs()", self.js)
+        render_logs = self.js.split("function renderLiveLogs()", 1)[1].split("function renderLiveLogConfig()", 1)[0]
+        self.assertIn("esc(log.message)", render_logs)
+        self.assertNotIn("${log.message}", render_logs)
+
+    def test_log_config_and_errors_render_user_text_escaped(self):
+        self.assertIn("function renderLiveLogConfig()", self.js)
+        render_config = self.js.split("function renderLiveLogConfig()", 1)[1].split("const _stOrigRenderAll", 1)[0]
+        self.assertIn("esc(f.what)", render_config)
+        self.assertIn("esc(f.why)", render_config)
+        self.assertIn("esc(f.fix)", render_config)
+
+
 class XraySnippetTests(unittest.TestCase):
     def test_upgrade_flowchart_keeps_full_tokens(self):
         data = codemap_xray.dissect_function(
