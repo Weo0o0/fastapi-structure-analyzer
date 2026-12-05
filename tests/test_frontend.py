@@ -203,6 +203,27 @@ class Day4UiStringTests(unittest.TestCase):
         self.assertIn("esc(f.why)", render_config)
         self.assertIn("esc(f.fix)", render_config)
 
+    def test_lesson_chips_use_lesson_urls_external_links(self):
+        self.assertIn('const LESSON_BASE_URL = "https://myanjini.github.io/fastapi-rest-api/";', self.js)
+        self.assertIn("const LESSON_URLS = {", self.js)
+        helper = self.js.split("function lessonChip(", 1)[1].split("function copyStudioText(", 1)[0]
+        self.assertIn('target="_blank"', helper)
+        self.assertIn('rel="noopener noreferrer"', helper)
+        self.assertIn("LESSON_URLS[key] || LESSON_BASE_URL", helper)
+        render_testmap = self.js.split("function renderTestMap(", 1)[1].split("function renderEnvFlow(", 1)[0]
+        render_envflow = self.js.split("function renderEnvFlow(", 1)[1].split("/* ================== API 추적", 1)[0]
+        render_logcfg = self.js.split("function renderLiveLogConfig()", 1)[1].split("const _stOrigRenderAll", 1)[0]
+        self.assertIn("lessonChip(n.lesson", render_testmap)
+        self.assertIn("lessonChip(f.lesson", render_envflow)
+        self.assertIn("lessonChip(f.lesson", render_logcfg)
+
+    def test_uncovered_endpoints_use_red_text_color(self):
+        render_testmap = self.js.split("function renderTestMap(", 1)[1].split("function renderEnvFlow(", 1)[0]
+        self.assertIn("testmap-uncovered", render_testmap)
+        added_css = self.css.split("/* day4:start */", 1)[1].split("/* day4:end */", 1)[0]
+        self.assertIn(".testmap-uncovered", added_css)
+        self.assertIn("var(--red)", added_css)
+
 
 class XraySnippetTests(unittest.TestCase):
     def test_upgrade_flowchart_keeps_full_tokens(self):

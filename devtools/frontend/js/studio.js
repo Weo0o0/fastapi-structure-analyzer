@@ -11,6 +11,22 @@ typeIcon = function(kind) {
   return _typeIcon(kind);
 };
 
+const LESSON_BASE_URL = "https://myanjini.github.io/fastapi-rest-api/";
+const LESSON_URLS = {
+  P22: LESSON_BASE_URL + "s7/p22/s7-p22-01.html",
+  P23: LESSON_BASE_URL + "s7/p23/s7-p23-01.html",
+  P24: LESSON_BASE_URL + "s7/p24/s7-p24-01.html",
+  P25: LESSON_BASE_URL + "s7/p25/s7-p25-01.html",
+  P26: LESSON_BASE_URL + "s8/p26/s8-p26-01.html",
+  P27: LESSON_BASE_URL + "s8/p27/s8-p27-01.html",
+  P28: LESSON_BASE_URL + "s8/p28/s8-p28-01.html",
+};
+function lessonChip(code) {
+  const key = String(code || "").trim();
+  const url = LESSON_URLS[key] || LESSON_BASE_URL;
+  return `<a class="mini-chip lesson-chip" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(key || "강의")}</a>`;
+}
+
 function copyStudioText(txt, msg = "클립보드에 복사했습니다.") {
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(txt).then(() => showToast(msg)).catch(() => {});
@@ -312,6 +328,7 @@ function renderDeepTab() {
 
 function renderTestMap(d, body) {
   const s = d.summary || {};
+  const viaLabel = v => !v || v === "direct" ? "직접" : v.startsWith("fixture:") ? `픽스처: ${v.slice(8)}` : v.startsWith("helper:") ? `헬퍼: ${v.slice(7)}` : v;
   body.innerHTML = `
     <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px;">
       <span class="mini-chip">테스트 ${s.tests || 0}</span><span class="mini-chip">API 커버 ${s.covered || 0}/${s.endpoints || 0}</span>
@@ -319,9 +336,9 @@ function renderTestMap(d, body) {
     </div>
     ${s.tests ? "" : `<div class="sec-box">테스트 파일이 없습니다. <code>tests/</code> 폴더에 <code>test_*.py</code>를 만들어 보세요 (P22)</div>`}
     <div class="sec-box"><div class="sec-title">엔드포인트별 테스트 보호 현황</div>
-      ${(d.endpoints || []).map(ep => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line);${ep.covered ? "" : "color:var(--muted);"}">
-        <span class="code-pill cp-val">${esc(ep.method)}</span><span class="mono">${esc(ep.path)}</span><span class="flow-dot" style="background:var(${ep.covered ? "--green" : "--red"});"></span>
-        ${ep.covered ? (ep.tests || []).map(t => `<span class="line-jump mono" onclick="jumpCode('${esc(t.file)}', ${t.line || 1})">${typeIcon('test')} ${esc(t.func)}</span><span class="mini-chip">${esc(t.via || "직접")}</span>`).join("") : `<span class="mini-chip">테스트 없음</span>`}
+      ${(d.endpoints || []).map(ep => `<div class="${ep.covered ? "" : "testmap-uncovered"}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line);">
+        <span class="code-pill cp-val">${esc(ep.method)}</span><span class="mono">${esc(ep.path)}</span><span class="testmap-dot" style="background:var(${ep.covered ? "--green" : "--red"});"></span>
+        ${ep.covered ? (ep.tests || []).map(t => `<span class="line-jump mono" onclick="jumpCode('${esc(t.file)}', ${t.line || 1})">${typeIcon('test')} ${esc(t.func)}</span><span class="mini-chip" style="color:var(--muted);">${esc(viaLabel(t.via))}</span>`).join("") : `<span class="mini-chip">테스트 없음</span>`}
         ${(ep.status_asserts || []).map(code => `<span class="code-pill ${code < 300 ? "cp-ok" : "cp-err"}">${esc(code)}</span>`).join("")}
       </div>`).join("")}
     </div>
@@ -330,7 +347,7 @@ function renderTestMap(d, body) {
         <span class="line-jump mono" onclick="jumpCode('${esc(f.file)}', ${f.line})">${esc(f.file)}:${f.line}</span><div class="mono" style="color:var(--muted);">${esc((f.depends_on || []).join(" → ") || "시작 픽스처")}</div></div></div>`).join("") || `<div class="sec-box">픽스처가 없습니다.</div>`}
     </div></div>
     ${(d.overrides || []).map(o => `<div class="node-card" style="padding:9px;margin-bottom:8px;">${esc(o.target)} → ${esc(o.replacement)} <span class="line-jump mono" onclick="jumpCode('${esc(o.file)}', ${o.line})">${esc(o.file)}:${o.line}</span> <span class="mini-chip">${o.cleared ? "정리됨" : "정리 안 됨(의심)"}</span></div>`).join("")}
-    ${(d.notes || []).map(n => `<div class="finding-card"><strong>${esc(n.title)} 의심</strong> <span class="mini-chip">${esc(n.lesson || "P23")}</span><div>${esc(n.what || "")}</div><div>${esc(n.why || "")}</div><div>${esc(n.fix || "")}</div></div>`).join("")}
+    ${(d.notes || []).map(n => `<div class="finding-card"><strong>${esc(n.title)}${String(n.title || "").includes("의심") ? "" : " 의심"}</strong> ${lessonChip(n.lesson || "P23")}<div>무엇인가요? ${esc(n.what || "")}</div><div>왜 중요한가요? ${esc(n.why || "")}</div><div>어떻게 고치나요? ${esc(n.fix || "")}</div></div>`).join("")}
     ${SHOW_HINTS ? `<div class="code-hint">오버라이드는 운영 DB 대신 테스트 DB를 꽂는 장치입니다(P23). 픽스처 scope가 function이면 테스트마다 새로 만들어집니다.</div>` : ""}
     ${(d.warnings || []).map(w => `<div class="sec-box">${esc(w)}</div>`).join("")}
   `;
@@ -347,7 +364,7 @@ function renderEnvFlow(d, body) {
     ${(d.hostname_notes || []).map(h => `<div class="sec-box"><strong>${esc(h.service)}</strong><div>호스트: ${esc(h.from_host || "")}</div><div>컨테이너 간: ${esc(h.from_other_container || "")}</div></div>`).join("")}
     ${(d.services || []).map(x => `<div class="sec-box"><strong>${esc(x.name)}</strong> ${esc(x.image || x.build || "")} <span class="mini-chip">포트 ${(x.ports || []).map(p => `${esc(p.host)}:${esc(p.container)}`).join(", ")}</span></div>`).join("")}
     ${(d.workflows || []).map(w => `<div class="sec-box"><strong>${esc(w.name || w.file)}</strong> ${(w.jobs || []).map(j => `<span class="mini-chip">${esc(j.id)} · secrets ${(j.secrets_used || []).map(esc).join(", ")}</span>`).join("")}</div>`).join("")}
-    ${(d.findings || []).map(f => `<div class="finding-card"><strong>${esc(f.title)}</strong> <span class="mini-chip">${esc(f.lesson || "P27")}</span><div>${esc(f.what)}${f.id === "ENV-002" ? " 컨테이너 안의 localhost는 자기 자신입니다." : ""}</div><div>${esc(f.why)}</div><div>${esc(f.fix)}</div></div>`).join("")}
+    ${(d.findings || []).map(f => `<div class="finding-card"><strong>${esc(f.title)}</strong> ${lessonChip(f.lesson || "P27")}<div>무엇인가요? ${esc(f.what)}</div><div>왜 중요한가요? ${esc(f.why)}</div><div>어떻게 고치나요? ${esc(f.fix)}</div></div>`).join("")}
     ${SHOW_HINTS ? `<div class="code-hint">컨테이너 안의 localhost는 자기 자신입니다. 같은 compose 네트워크에서는 서비스 이름으로 연결합니다.</div>` : ""}
     ${(d.warnings || []).map(w => `<div class="sec-box">${esc(w)}</div>`).join("")}`;
 }
@@ -942,7 +959,7 @@ function renderLiveLogConfig() {
   body.innerHTML = `<div class="sec-box"><div style="display:flex;gap:5px;flex-wrap:wrap;">${[["스타일", s.style], ["수준", s.root_level], ["환경변수로 변경 가능", s.level_from_env], ["JSON 형식", s.structured_json], ["요청 ID", s.request_id]].map(([k,v]) => `<span class="mini-chip">${esc(k)}: ${esc(v == null ? "없음" : v)}</span>`).join("")}</div></div>
     ${(d.levels_used ? Object.entries(d.levels_used) : []).map(([level, info]) => `<div class="sec-box"><strong>${esc(level)}</strong> <span class="code-pill cp-val">${esc(info.count || 0)}</span>${(info.locations || []).map(loc => `<span class="line-jump mono" onclick="jumpCode('${esc(loc.file)}', ${loc.line})">${esc(loc.file)}:${loc.line}</span>`).join("")}</div>`).join("")}
     ${(d.config_points || []).map(p => `<div class="sec-box"><strong>${esc(p.kind)}</strong> ${esc(p.detail || "")} <span class="line-jump mono" onclick="jumpCode('${esc(p.file)}', ${p.line})">${esc(p.file)}:${p.line}</span></div>`).join("")}
-    ${(d.findings || []).map(f => `<div class="finding-card"><strong>${esc(f.title)}</strong> <span class="mini-chip">${esc(f.lesson || "P28")}</span><div>무엇인가요? ${esc(f.what)}</div><div>왜 중요한가요? ${esc(f.why)}</div><div>어떻게 고치나요? ${esc(f.fix)}</div></div>`).join("")}
+    ${(d.findings || []).map(f => `<div class="finding-card"><strong>${esc(f.title)}</strong> ${lessonChip(f.lesson || "P28")}<div>무엇인가요? ${esc(f.what)}</div><div>왜 중요한가요? ${esc(f.why)}</div><div>어떻게 고치나요? ${esc(f.fix)}</div></div>`).join("")}
     ${(d.warnings || []).map(w => `<div class="sec-box">${esc(w)}</div>`).join("")}`;
 }
 
