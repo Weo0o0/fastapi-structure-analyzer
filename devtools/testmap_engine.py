@@ -448,6 +448,7 @@ class _Analyzer:
 def _collect(root: Path, codemap: Any, warnings: list[str]) -> dict[str, tuple[Path, bool]]:
     """분석할 .py 파일 {상대경로: (경로, 테스트 파일 여부)}: test_*.py / *_test.py / conftest.py / tests·test 폴더 안 파일"""
     files: dict[str, tuple[Path, bool]] = {}
+    root_res = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info"))
         in_tests = any(p in ("tests", "test") for p in Path(dirpath).relative_to(root).parts)
@@ -458,6 +459,8 @@ def _collect(root: Path, codemap: Any, warnings: list[str]) -> dict[str, tuple[P
                     warnings.append(f"파일이 {MAX_FILES}개를 넘어 나머지는 건너뜀")
                     return files
                 path = Path(dirpath) / fn
+                if not path.resolve().is_relative_to(root_res):
+                    continue
                 files[path.relative_to(root).as_posix()] = (path, is_test)
     return files
 

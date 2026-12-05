@@ -196,6 +196,18 @@ class Day4UiStringTests(unittest.TestCase):
         self.assertIn("esc(log.message)", render_logs)
         self.assertNotIn("${log.message}", render_logs)
 
+    def test_request_id_and_day4_file_links_use_safe_dom_values(self):
+        render_logs = self.js.split("function renderLiveLogs()", 1)[1].split("function renderLiveLogConfig()", 1)[0]
+        self.assertNotIn("setLiveLogQuery('${esc(log.request_id)}')", render_logs)
+        self.assertIn('data-request-id="${esc(log.request_id)}"', render_logs)
+        self.assertIn("setLiveLogQuery(this.dataset.requestId)", render_logs)
+        for render, end in (("function renderTestMap(", "function renderEnvFlow("),
+                             ("function renderEnvFlow(", "/* ================== API 추적"),
+                             ("function renderLiveLogConfig()", "const _stOrigRenderAll")):
+            body = self.js.split(render, 1)[1].split(end, 1)[0]
+            self.assertNotRegex(body, r"(?:jumpCode|onTreeFileClick)\('`?\$\{esc\(")
+            self.assertIn("this.dataset.file", body)
+
     def test_log_config_and_errors_render_user_text_escaped(self):
         self.assertIn("function renderLiveLogConfig()", self.js)
         render_config = self.js.split("function renderLiveLogConfig()", 1)[1].split("const _stOrigRenderAll", 1)[0]

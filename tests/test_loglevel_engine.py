@@ -34,6 +34,19 @@ def _project(self, files: dict[str, str]) -> Path:
 
 
 class LogLevelEngineTests(unittest.TestCase):
+    def test_external_symlink_python_file_is_not_collected(self):
+        root = _project(self, {})
+        outside_td = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_td.cleanup)
+        outside = Path(outside_td.name) / "escape.py"
+        outside.write_text("import logging\nlogging.error('OUTSIDE_LINK_MARKER')\n", encoding="utf-8")
+        try:
+            (root / "linked.py").symlink_to(outside)
+        except OSError as exc:
+            self.skipTest(f"symbolic links unavailable: {exc}")
+        result = loglevel_engine.analyze_logging_config(root)
+        self.assertNotIn("OUTSIDE_LINK_MARKER", str(result))
+
     def test_01_json_log_line(self):
         line = '{"time":"2026-12-05T10:00:00","level":"INFO","logger":"app.request","message":"GET /books","request_id":"abc123"}'
         row = loglevel_engine.parse_log_line(line)

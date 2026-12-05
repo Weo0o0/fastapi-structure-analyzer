@@ -33,6 +33,22 @@ def _project(self, files: dict[str, str]) -> Path:
 
 
 class EnvFlowEngineTests(unittest.TestCase):
+    def test_external_symlink_files_are_not_collected(self):
+        root = _project(self, {})
+        outside_td = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_td.cleanup)
+        outside = Path(outside_td.name)
+        (outside / "escape.py").write_text("import os\nOUTSIDE_LINK_MARKER = os.getenv('OUTSIDE_LINK_MARKER')\n", encoding="utf-8")
+        (outside / ".env").write_text("OUTSIDE_LINK_DOTENV=secret\n", encoding="utf-8")
+        try:
+            (root / "linked.py").symlink_to(outside / "escape.py")
+            (root / ".env.escape").symlink_to(outside / ".env")
+        except OSError as exc:
+            self.skipTest(f"symbolic links unavailable: {exc}")
+        result = envflow_engine.analyze_env_flow(root)
+        self.assertNotIn("OUTSIDE_LINK_MARKER", str(result))
+        self.assertNotIn("OUTSIDE_LINK_DOTENV", str(result))
+
     def test_01_dockerfile_line_join_and_env_forms(self):
         info = envflow_engine.parse_dockerfile("ENV A=1 \\n    B=\"x y\"\n")
         env = {e["name"]: e["value"] for e in info["env"]}

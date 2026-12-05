@@ -35,6 +35,20 @@ def _project(self, files: dict[str, str]) -> Path:
 
 
 class TestMapEngineTests(unittest.TestCase):
+    def test_external_symlink_python_file_is_not_collected(self):
+        root = _project(self, {})
+        outside_td = tempfile.TemporaryDirectory()
+        self.addCleanup(outside_td.cleanup)
+        outside = Path(outside_td.name) / "test_escape.py"
+        outside.write_text("def test_OUTSIDE_LINK_MARKER(): pass\n", encoding="utf-8")
+        try:
+            (root / "tests").mkdir()
+            (root / "tests" / "test_escape.py").symlink_to(outside)
+        except OSError as exc:
+            self.skipTest(f"symbolic links unavailable: {exc}")
+        result = testmap_engine.analyze_test_map(root)
+        self.assertNotIn("OUTSIDE_LINK_MARKER", str(result))
+
     def test_01_top_level_client_call_direct(self):
         root = _project(self, {
             "app/main.py": """

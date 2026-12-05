@@ -474,16 +474,19 @@ class _EnvReads(ast.NodeVisitor):
 def _read_code_env(root: Path, codemap: Any, warnings: list[str]) -> list[dict[str, Any]]:
     reads: list[dict[str, Any]] = []
     count = 0
+    root_res = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info"))
         for fn in sorted(filenames):
             if not fn.endswith(".py") or fn in codemap.IGNORE_FILES:
                 continue
+            path = Path(dirpath) / fn
+            if not path.resolve().is_relative_to(root_res):
+                continue
             count += 1
             if count > MAX_FILES:
                 warnings.append(f"파이썬 파일이 {MAX_FILES}개를 넘어 나머지는 건너뜀")
                 return reads
-            path = Path(dirpath) / fn
             rel = path.relative_to(root).as_posix()
             try:
                 if path.stat().st_size > MAX_FILE_BYTES:
@@ -516,6 +519,7 @@ def _file_kind(rel_dir: tuple[str, ...], fn: str) -> str | None:
 
 def _find_files(root: Path, codemap: Any, warnings: list[str]) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
+    root_res = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
         parts = Path(dirpath).relative_to(root).parts
         if parts[:1] == (".github",):
@@ -528,10 +532,13 @@ def _find_files(root: Path, codemap: Any, warnings: list[str]) -> list[tuple[str
         for fn in sorted(filenames):
             kind = _file_kind(parts, fn)
             if kind:
+                path = Path(dirpath) / fn
+                if not path.resolve().is_relative_to(root_res):
+                    continue
                 if len(found) >= MAX_FILES:
                     warnings.append(f"설정 파일이 {MAX_FILES}개를 넘어 나머지는 건너뜀")
                     return found
-                found.append(((Path(dirpath) / fn).relative_to(root).as_posix(), kind))
+                found.append((path.relative_to(root).as_posix(), kind))
     return found
 
 
