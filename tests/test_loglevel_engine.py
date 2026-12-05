@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -34,18 +35,49 @@ def _project(self, files: dict[str, str]) -> Path:
 
 
 class LogLevelEngineTests(unittest.TestCase):
+    def test_sample_request_id_is_present_in_request_log(self):
+        script = """
+import io, logging, sys
+sys.path.insert(0, '.')
+from fastapi.testclient import TestClient
+from main import app
+from app.logging_config import JsonFormatter
+sink = io.StringIO()
+handler = logging.StreamHandler(sink)
+handler.setFormatter(JsonFormatter())
+logger = logging.getLogger('app.logging_config')
+logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+with TestClient(app) as client:
+    response = client.get('/docs', headers={'X-Request-ID': 'abc123'})
+assert response.headers['X-Request-ID'] == 'abc123'
+print(sink.getvalue())
+"""
+        import os
+        env = os.environ.copy()
+        env.update(DATABASE_URL="sqlite://", JWT_SECRET="test-only")
+        proc = subprocess.run([sys.executable, "-c", script], cwd=REPO / "samples/mini-library",
+                              env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        row = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(row["request_id"], "abc123")
+
     def test_external_symlink_python_file_is_not_collected(self):
         root = _project(self, {})
         outside_td = tempfile.TemporaryDirectory()
         self.addCleanup(outside_td.cleanup)
         outside = Path(outside_td.name) / "escape.py"
         outside.write_text("import logging\nlogging.error('OUTSIDE_LINK_MARKER')\n", encoding="utf-8")
+        inside = _write(root, "inside.py", "import logging\nlogging.basicConfig(level=logging.DEBUG)\n")
         try:
             (root / "linked.py").symlink_to(outside)
+            (root / "linked_inside.py").symlink_to(inside)
+            (root / "linked_dir").symlink_to(outside.parent, target_is_directory=True)
         except OSError as exc:
             self.skipTest(f"symbolic links unavailable: {exc}")
         result = loglevel_engine.analyze_logging_config(root)
         self.assertNotIn("OUTSIDE_LINK_MARKER", str(result))
+        self.assertIn("linked_inside", str(result))
 
     def test_01_json_log_line(self):
         line = '{"time":"2026-12-05T10:00:00","level":"INFO","logger":"app.request","message":"GET /books","request_id":"abc123"}'

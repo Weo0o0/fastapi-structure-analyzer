@@ -476,12 +476,13 @@ def _read_code_env(root: Path, codemap: Any, warnings: list[str]) -> list[dict[s
     count = 0
     root_res = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info"))
+        dirnames[:] = sorted(d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
+                             and not (Path(dirpath) / d).is_symlink())
         for fn in sorted(filenames):
             if not fn.endswith(".py") or fn in codemap.IGNORE_FILES:
                 continue
             path = Path(dirpath) / fn
-            if not path.resolve().is_relative_to(root_res):
+            if not codemap._inside_root(path, root_res):
                 continue
             count += 1
             if count > MAX_FILES:
@@ -523,17 +524,18 @@ def _find_files(root: Path, codemap: Any, warnings: list[str]) -> list[tuple[str
     for dirpath, dirnames, filenames in os.walk(root):
         parts = Path(dirpath).relative_to(root).parts
         if parts[:1] == (".github",):
-            dirnames[:] = ["workflows"] if parts == (".github",) and "workflows" in dirnames else []
+            dirnames[:] = [d for d in dirnames if d == "workflows" and not (Path(dirpath) / d).is_symlink()] if parts == (".github",) else []
         else:
             dirnames[:] = sorted(
                 d for d in dirnames if len(parts) < MAX_DEPTH and (
                     (d == ".github" and not parts)
-                    or (d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info"))))
+                    or (d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info")))
+                and not (Path(dirpath) / d).is_symlink())
         for fn in sorted(filenames):
             kind = _file_kind(parts, fn)
             if kind:
                 path = Path(dirpath) / fn
-                if not path.resolve().is_relative_to(root_res):
+                if not codemap._inside_root(path, root_res):
                     continue
                 if len(found) >= MAX_FILES:
                     warnings.append(f"설정 파일이 {MAX_FILES}개를 넘어 나머지는 건너뜀")

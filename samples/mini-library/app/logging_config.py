@@ -40,22 +40,22 @@ class RequestLogMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
         token = request_id_var.set(request_id)
-        started = time.perf_counter()
         logger = logging.getLogger(__name__)
         try:
+            started = time.perf_counter()
             response = await call_next(request)
+            ms = int((time.perf_counter() - started) * 1000)
+            payload = f"{request.method} {request.url.path} {response.status_code} {ms}ms"
+            if response.status_code >= 500:
+                logger.error(payload)
+            elif response.status_code >= 400:
+                logger.warning(payload)
+            else:
+                logger.info(payload)
+            response.headers["X-Request-ID"] = request_id
+            return response
         finally:
             request_id_var.reset(token)
-        ms = int((time.perf_counter() - started) * 1000)
-        payload = f"{request.method} {request.url.path} {response.status_code} {ms}ms"
-        if response.status_code >= 500:
-            logger.error(payload)
-        elif response.status_code >= 400:
-            logger.warning(payload)
-        else:
-            logger.info(payload)
-        response.headers["X-Request-ID"] = request_id
-        return response
 
 
 def install_logging(app) -> None:

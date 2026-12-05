@@ -450,7 +450,8 @@ def _collect(root: Path, codemap: Any, warnings: list[str]) -> dict[str, tuple[P
     files: dict[str, tuple[Path, bool]] = {}
     root_res = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info"))
+        dirnames[:] = sorted(d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
+                             and not (Path(dirpath) / d).is_symlink())
         in_tests = any(p in ("tests", "test") for p in Path(dirpath).relative_to(root).parts)
         for fn in sorted(filenames):
             is_test = fn.endswith(".py") and (fn.startswith("test_") or fn.endswith("_test.py"))
@@ -459,7 +460,7 @@ def _collect(root: Path, codemap: Any, warnings: list[str]) -> dict[str, tuple[P
                     warnings.append(f"파일이 {MAX_FILES}개를 넘어 나머지는 건너뜀")
                     return files
                 path = Path(dirpath) / fn
-                if not path.resolve().is_relative_to(root_res):
+                if not codemap._inside_root(path, root_res):
                     continue
                 files[path.relative_to(root).as_posix()] = (path, is_test)
     return files

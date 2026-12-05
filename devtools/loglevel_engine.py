@@ -415,12 +415,13 @@ def _analyze(root: Path, codemap: Any, envflow_engine: Any, warnings: list[str])
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(
             d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
+            and not (Path(dirpath) / d).is_symlink()
         )
         for fn in sorted(filenames):
             if not fn.endswith(".py") or fn in codemap.IGNORE_FILES:
                 continue
             path = Path(dirpath) / fn
-            if not path.resolve().is_relative_to(root_res):
+            if not codemap._inside_root(path, root_res):
                 continue
             count += 1
             if count > MAX_FILES:

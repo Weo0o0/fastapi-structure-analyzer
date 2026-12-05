@@ -41,13 +41,17 @@ class TestMapEngineTests(unittest.TestCase):
         self.addCleanup(outside_td.cleanup)
         outside = Path(outside_td.name) / "test_escape.py"
         outside.write_text("def test_OUTSIDE_LINK_MARKER(): pass\n", encoding="utf-8")
+        inside = _write(root, "tests/test_inside.py", "def test_INTERNAL_LINK_MARKER(): pass\n")
         try:
             (root / "tests").mkdir()
             (root / "tests" / "test_escape.py").symlink_to(outside)
+            (root / "tests" / "test_inside_link.py").symlink_to(inside)
+            (root / "linked_dir").symlink_to(outside.parent, target_is_directory=True)
         except OSError as exc:
             self.skipTest(f"symbolic links unavailable: {exc}")
         result = testmap_engine.analyze_test_map(root)
         self.assertNotIn("OUTSIDE_LINK_MARKER", str(result))
+        self.assertIn("INTERNAL_LINK_MARKER", str(result))
 
     def test_01_top_level_client_call_direct(self):
         root = _project(self, {

@@ -40,14 +40,33 @@ class EnvFlowEngineTests(unittest.TestCase):
         outside = Path(outside_td.name)
         (outside / "escape.py").write_text("import os\nOUTSIDE_LINK_MARKER = os.getenv('OUTSIDE_LINK_MARKER')\n", encoding="utf-8")
         (outside / ".env").write_text("OUTSIDE_LINK_DOTENV=secret\n", encoding="utf-8")
+        _write(root, "inside.py", "import os\nINTERNAL_LINK_MARKER = os.getenv('INTERNAL_LINK_MARKER')\n")
+        _write(root, "inside.env", "INTERNAL_LINK_DOTENV=kept\n")
         try:
             (root / "linked.py").symlink_to(outside / "escape.py")
             (root / ".env.escape").symlink_to(outside / ".env")
+            (root / "linked_inside.py").symlink_to(root / "inside.py")
+            (root / ".env.inside").symlink_to(root / "inside.env")
+            (root / "linked_dir").symlink_to(outside, target_is_directory=True)
         except OSError as exc:
             self.skipTest(f"symbolic links unavailable: {exc}")
         result = envflow_engine.analyze_env_flow(root)
         self.assertNotIn("OUTSIDE_LINK_MARKER", str(result))
         self.assertNotIn("OUTSIDE_LINK_DOTENV", str(result))
+        self.assertIn("INTERNAL_LINK_MARKER", str(result))
+        self.assertIn(".env.inside", str(result))
+
+    def test_same_url_password_in_one_file_is_one_finding(self):
+        root = _project(self, {"compose.yml": """
+            services:
+              api:
+                environment:
+                  FIRST_URL: postgresql://user:same-pass@db:5432/app
+                  SECOND_URL: postgresql://user:same-pass@db:5432/app
+                  THIRD_URL: postgresql://user:same-pass@db:5432/app
+        """})
+        result = envflow_engine.analyze_env_flow(root)
+        self.assertEqual(sum(f["id"] == "ENV-001" for f in result["findings"]), 1)
 
     def test_01_dockerfile_line_join_and_env_forms(self):
         info = envflow_engine.parse_dockerfile("ENV A=1 \\n    B=\"x y\"\n")
