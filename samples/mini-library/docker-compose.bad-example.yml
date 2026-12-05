@@ -1,0 +1,17 @@
+# 학습용 나쁜 예 — 실제로 쓰지 마세요
+services:
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg2://library:FAKE-bad-example-0000@localhost:5432/library
+      REPORT_DATABASE_URL: postgresql+psycopg2://library:FAKE-bad-example-0000@db:5433/library
+  db:
+    image: postgres:16-alpine
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_USER: library
+      POSTGRES_PASSWORD: FAKE-bad-example-0000
+      POSTGRES_DB: library

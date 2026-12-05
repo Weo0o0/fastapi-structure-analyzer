@@ -6,5 +6,6 @@
 import os
 
 JWT_SECRET = os.getenv("JWT_SECRET", "FAKE-weak-default-for-demo")
-DATABASE_URL = "sqlite:///./library.db"
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./library.db")
 PASSWORD = "FAKE-demo-password-0000"
+LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")

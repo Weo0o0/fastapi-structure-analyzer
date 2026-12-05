@@ -228,6 +228,45 @@ class SameResponsesAsLegacyTests(unittest.TestCase):
             fast.shutdown()
 
 
+class _Day4LogApiMixin:
+    def test_day4_11_live_error_logs_post_validation(self):
+        payload = {"entries": [{"level": "INFO", "logger": "app.test", "message": "hello", "request_id": "abc123"}]}
+        st, data = self.raw("POST", "/api/live_errors/logs", json.dumps(payload).encode(), {"Content-Type": "application/json"})
+        if st == 404:
+            self.skipTest("day4 로그 API 미구현")
+        self.assertEqual(st, 200)
+        body = json.loads(data)
+        self.assertEqual(body.get("stored"), 1)
+
+        bad = {"entries": [{"level": "foo", "message": "x"}]}
+        st2, _ = self.raw("POST", "/api/live_errors/logs", json.dumps(bad).encode(), {"Content-Type": "application/json"})
+        self.assertIn(st2, (400, 422))
+
+        st3, _ = self.raw("POST", "/api/live_errors/logs", json.dumps(payload).encode(), {"Content-Type": "text/plain"})
+        self.assertEqual(st3, 415)
+
+        st4, _ = self.raw("POST", "/api/live_errors/logs", json.dumps(payload).encode(), {"Content-Type": "application/json", "Host": "evil.example:9999"})
+        self.assertEqual(st4, 403)
+
+    def test_day4_12_live_error_logs_get_shape(self):
+        payload = {"entries": [{"level": "ERROR", "logger": "app.test", "message": "boom", "request_id": "abc123"}]}
+        st_post, _ = self.raw("POST", "/api/live_errors/logs", json.dumps(payload).encode(), {"Content-Type": "application/json"})
+        if st_post == 404:
+            self.skipTest("day4 로그 API 미구현")
+        st, data = self.raw("GET", "/api/live_errors/logs?levels=ERROR&after=0&limit=10&q=boom")
+        self.assertEqual(st, 200)
+        got = json.loads(data)
+        for key in ["seq", "total", "counts", "dropped", "logs"]:
+            self.assertIn(key, got)
+        self.assertIn("ERROR", got["counts"])
+
+
+for _name, _builder in server_builders():
+    _cls = type(f"Day4LogApi_{_name}", (_Day4LogApiMixin, _RealServerMixin, unittest.TestCase), {"builder": staticmethod(_builder)})
+    globals()[_cls.__name__] = _cls
+del _name, _builder, _cls
+
+
 class EntryPointTests(unittest.TestCase):
     """5단계: FastAPI가 없으면 한국어 안내 + 종료코드 2 (표준 라이브러리만으로도 실행되는 테스트)"""
 
