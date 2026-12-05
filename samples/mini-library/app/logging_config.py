@@ -44,9 +44,6 @@ class RequestLogMiddleware(BaseHTTPMiddleware):
         logger = logging.getLogger(__name__)
         try:
             response = await call_next(request)
-        except Exception:
-            logger.exception("request failed")
-            raise
         finally:
             request_id_var.reset(token)
         ms = int((time.perf_counter() - started) * 1000)

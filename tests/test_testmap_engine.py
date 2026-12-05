@@ -12,11 +12,8 @@ DEVTOOLS = REPO / "devtools"
 if str(DEVTOOLS) not in sys.path:
     sys.path.insert(0, str(DEVTOOLS))
 
-try:
-    import testmap_engine
-    import outbound_coverage
-except ImportError as e:  # 다른 담당이 엔진을 만드는 중인 워크트리에서는 정상
-    raise unittest.SkipTest(f"day4 엔진 미구현: {e}")
+import testmap_engine
+import outbound_coverage
 
 
 def _write(root: Path, rel: str, content: str) -> Path:
@@ -26,10 +23,10 @@ def _write(root: Path, rel: str, content: str) -> Path:
     return p
 
 
-def _project(files: dict[str, str]) -> Path:
+def _project(self, files: dict[str, str]) -> Path:
     td = tempfile.TemporaryDirectory()
+    self.addCleanup(td.cleanup)
     root = Path(td.name)
-    root._td = td  # keep alive
     (root / "app").mkdir()
     (root / "app" / "__init__.py").write_text("", encoding="utf-8")
     for rel, content in files.items():
@@ -39,7 +36,7 @@ def _project(files: dict[str, str]) -> Path:
 
 class TestMapEngineTests(unittest.TestCase):
     def test_01_top_level_client_call_direct(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -58,7 +55,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertEqual(ep["tests"][0]["via"], "direct")
 
     def test_02_class_method_call(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -78,7 +75,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertTrue(any(t["func"] == "test_y" for t in res["tests"]))
 
     def test_03_unittest_setup_self_client(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -102,7 +99,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertTrue(ep["covered"])
 
     def test_04_fixture_chain_conftest_token(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -128,7 +125,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertTrue(any(t["via"] == "fixture:token" for t in ep["tests"]))
 
     def test_05_helper_following(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -152,7 +149,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertTrue(any(c.get("via") == "helper:make" for t in res["tests"] for c in t["calls"]))
 
     def test_06_helper_cycle_no_infinite_loop(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -177,7 +174,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertIsInstance(res["summary"]["tests"], int)
 
     def test_07_dynamic_url_fstring_concat_const(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -202,7 +199,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertIn("/books/{book_id}", covered)
 
     def test_08_static_path_priority_over_param(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -225,7 +222,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertFalse(param["covered"])
 
     def test_09_override_clear_and_missing_clear(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import Depends, FastAPI
             app = FastAPI()
@@ -256,7 +253,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertTrue(res["overrides"][0]["cleared"])
         self.assertFalse(any(n["id"] == "TST-001" for n in res["notes"]))
 
-        root2 = _project({
+        root2 = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -283,7 +280,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertTrue(any(n["id"] == "TST-001" for n in res2["notes"]))
 
     def test_10_override_update_and_monkeypatch(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -303,7 +300,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertIn("monkeypatch", kinds)
 
     def test_11_test_without_assert_note(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -320,7 +317,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertTrue(any(n["id"] == "TST-002" for n in res["notes"]))
 
     def test_12_db_dep_without_override_note(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import Depends, FastAPI
             app = FastAPI()
@@ -339,7 +336,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertTrue(any(n["id"] == "TST-003" for n in res["notes"]))
 
     def test_13_syntax_error_test_file_warns(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()
@@ -353,7 +350,7 @@ class TestMapEngineTests(unittest.TestCase):
         self.assertTrue(any("test_bad.py" in w for w in res["warnings"]))
 
     def test_14_no_tests_project(self):
-        root = _project({
+        root = _project(self, {
             "app/main.py": """
             from fastapi import FastAPI
             app = FastAPI()

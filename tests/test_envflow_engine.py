@@ -13,10 +13,7 @@ DEVTOOLS = REPO / "devtools"
 if str(DEVTOOLS) not in sys.path:
     sys.path.insert(0, str(DEVTOOLS))
 
-try:
-    import envflow_engine
-except ImportError as e:
-    raise unittest.SkipTest(f"day4 엔진 미구현: {e}")
+import envflow_engine
 
 
 def _write(root: Path, rel: str, content: str) -> Path:
@@ -26,10 +23,10 @@ def _write(root: Path, rel: str, content: str) -> Path:
     return p
 
 
-def _project(files: dict[str, str]) -> Path:
+def _project(self, files: dict[str, str]) -> Path:
     td = tempfile.TemporaryDirectory()
+    self.addCleanup(td.cleanup)
     root = Path(td.name)
-    root._td = td
     for rel, content in files.items():
         _write(root, rel, content)
     return root
@@ -56,7 +53,7 @@ class EnvFlowEngineTests(unittest.TestCase):
     def test_04_cmd_uvicorn_host_extract_and_env_006(self):
         info = envflow_engine.parse_dockerfile('CMD ["uvicorn","main:app","--host","0.0.0.0"]\n')
         self.assertEqual(info["cmd"]["uvicorn"]["host"], "0.0.0.0")
-        root = _project({
+        root = _project(self, {
             "Dockerfile": "FROM python:3.12\nCMD [\"uvicorn\",\"main:app\",\"--host\",\"127.0.0.1\"]\n",
             "app/config.py": "import os\nX=os.getenv('X')\n",
         })
@@ -81,7 +78,7 @@ services:
         self.assertIn("echo hi", svc["run"])
 
     def test_06_yaml_anchor_or_tab_warns_parsed_false(self):
-        root = _project({"docker-compose.yml": "services:\n\tapi:\n\t\timage: x\n"})
+        root = _project(self, {"docker-compose.yml": "services:\n\tapi:\n\t\timage: x\n"})
         res = envflow_engine.analyze_env_flow(root)
         f = next(x for x in res["files"] if x["path"] == "docker-compose.yml")
         self.assertFalse(f["parsed"])
@@ -94,15 +91,17 @@ services:
     environment:
       - A=1
       - B
+  worker:
+    environment:
       C: "2"
 """)
         env = data["services"]["api"]["environment"]
         self.assertEqual(env[0], "A=1")
         self.assertEqual(env[1], "B")
-        self.assertEqual(env["C"], "2")
+        self.assertEqual(data["services"]["worker"]["environment"]["C"], "2")
 
     def test_08_interpolation_and_dotenv_link(self):
-        root = _project({
+        root = _project(self, {
             ".env": "X=fromenv\n",
             "docker-compose.yml": """
 services:
@@ -122,7 +121,7 @@ services:
         self.assertIn("interpolated", kinds)
 
     def test_09_localhost_finding_and_healthcheck_false_positive(self):
-        root = _project({
+        root = _project(self, {
             "docker-compose.yml": """
 services:
   api:
@@ -144,7 +143,7 @@ services:
         self.assertFalse(any(f.get("variable") == "HEALTHCHECK" for f in env2))
 
     def test_10_container_port_vs_host_port(self):
-        root = _project({
+        root = _project(self, {
             "docker-compose.yml": """
 services:
   api:
@@ -160,7 +159,7 @@ services:
         })
         res = envflow_engine.analyze_env_flow(root)
         self.assertTrue(any(f["id"] == "ENV-005" for f in res["findings"]))
-        root2 = _project({
+        root2 = _project(self, {
             "docker-compose.yml": """
 services:
   api:
@@ -178,7 +177,7 @@ services:
         self.assertFalse(any(f["id"] == "ENV-005" for f in res2["findings"]))
 
     def test_11_workflow_localhost_only_with_container(self):
-        root = _project({
+        root = _project(self, {
             ".github/workflows/ci.yml": """
 name: CI
 jobs:
@@ -193,7 +192,7 @@ jobs:
         })
         res = envflow_engine.analyze_env_flow(root)
         self.assertFalse(any(f["id"] == "ENV-002" for f in res["findings"]))
-        root2 = _project({
+        root2 = _project(self, {
             ".github/workflows/ci.yml": """
 name: CI
 jobs:
@@ -211,7 +210,7 @@ jobs:
         self.assertTrue(any(f["id"] == "ENV-002" for f in res2["findings"]))
 
     def test_12_workflow_secrets_used_and_secret_ref(self):
-        root = _project({
+        root = _project(self, {
             ".github/workflows/ci.yml": """
 name: CI
 jobs:
@@ -230,7 +229,7 @@ jobs:
             self.assertTrue(any(d.get("value_kind") == "secret_ref" for d in v["defined_in"]))
 
     def test_13_code_reads_and_settings(self):
-        root = _project({
+        root = _project(self, {
             "app/config.py": """
 import os
 from os import getenv
@@ -254,7 +253,7 @@ class S(BaseSettings):
         self.assertIn("APP_TOKEN", names)
 
     def test_14_image_service_vars_not_unused(self):
-        root = _project({
+        root = _project(self, {
             "docker-compose.yml": """
 services:
   db:
@@ -271,7 +270,7 @@ services:
         self.assertTrue(any(v.get("consumer", "").startswith("image:") for v in pg))
 
     def test_15_secret_not_in_json(self):
-        root = _project({
+        root = _project(self, {
             "docker-compose.yml": """
 services:
   api:
@@ -299,13 +298,11 @@ services:
         self.assertNotIn("FAKE-secret-xyz", outi)
 
     def test_17_textfile_masks_compose(self):
-        # 다른 담당이 codemap_xray에 마스킹 연결을 안 했을 수도 있어 핵심 속성만 확인
         from codemap_xray import read_safe_text_file
         root = REPO / "samples" / "mini-library"
         res = read_safe_text_file(root, "docker-compose.yml")
         content = res.get("content", "")
-        if "FAKE-compose-db-password-0000" in content:
-            self.skipTest("codemap_xray 마스킹 연결 미구현(다른 담당)")
+        self.assertNotIn("FAKE-compose-db-password-0000", content)
         self.assertIn("POSTGRES_PASSWORD", content)
 
     def test_18_mini_library_sample(self):

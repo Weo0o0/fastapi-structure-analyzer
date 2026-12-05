@@ -13,11 +13,8 @@ DEVTOOLS = REPO / "devtools"
 if str(DEVTOOLS) not in sys.path:
     sys.path.insert(0, str(DEVTOOLS))
 
-try:
-    import loglevel_engine
-    import live_errors
-except ImportError as e:
-    raise unittest.SkipTest(f"day4 엔진 미구현: {e}")
+import loglevel_engine
+import live_errors
 
 
 def _write(root: Path, rel: str, content: str) -> Path:
@@ -27,10 +24,10 @@ def _write(root: Path, rel: str, content: str) -> Path:
     return p
 
 
-def _project(files: dict[str, str]) -> Path:
+def _project(self, files: dict[str, str]) -> Path:
     td = tempfile.TemporaryDirectory()
+    self.addCleanup(td.cleanup)
     root = Path(td.name)
-    root._td = td
     for rel, content in files.items():
         _write(root, rel, content)
     return root
@@ -86,7 +83,7 @@ class LogLevelEngineTests(unittest.TestCase):
         self.assertLessEqual(len(loglevel_engine.mask_log_message(long)), 500)
 
     def test_09_logger_to_file_safe(self):
-        root = _project({"app/routers/books.py": "# x\n"})
+        root = _project(self, {"app/routers/books.py": "# x\n"})
         self.assertEqual(loglevel_engine.logger_to_file(root, "app.routers.books"), "app/routers/books.py")
         self.assertEqual(loglevel_engine.logger_to_file(root, "../../etc/passwd"), "")
         self.assertEqual(loglevel_engine.logger_to_file(root, "no.such.module"), "")
@@ -151,44 +148,44 @@ class LogLevelEngineTests(unittest.TestCase):
         self.assertIn("Traceback", joined)
 
     def test_15_analyze_logging_config_cases(self):
-        root = _project({
+        root = _project(self, {
             "app/a.py": "import logging\nlogging.basicConfig(level=logging.INFO)\n",
         })
         res = loglevel_engine.analyze_logging_config(root)
         self.assertEqual(res["summary"]["style"], "basicConfig")
 
-        root = _project({
+        root = _project(self, {
             "app/a.py": "import logging, logging.config\nlogging.config.dictConfig({'version':1,'root':{'level':'INFO'}})\n",
         })
         res = loglevel_engine.analyze_logging_config(root)
         self.assertEqual(res["summary"]["style"], "dictConfig")
 
-        root = _project({
+        root = _project(self, {
             "app/a.py": "import logging\nlogging.getLogger().setLevel(logging.INFO)\n",
         })
         res = loglevel_engine.analyze_logging_config(root)
         self.assertEqual(res["summary"]["style"], "manual")
 
-        root = _project({
+        root = _project(self, {
             "app/a.py": "import logging\nlogger=logging.getLogger(__name__)\nlogger.info('x')\n",
         })
         res = loglevel_engine.analyze_logging_config(root)
         self.assertEqual(res["summary"]["style"], "none")
         self.assertTrue(any(f["id"] == "LOG-001" for f in res["findings"]))
 
-        root = _project({
+        root = _project(self, {
             "app/routers/r.py": "def x():\n    print('a')\n    print('b')\n    print('c')\n",
         })
         res = loglevel_engine.analyze_logging_config(root)
         self.assertTrue(any(f["id"] == "LOG-003" for f in res["findings"]))
 
-        root = _project({
+        root = _project(self, {
             "app/svc.py": "def x():\n    try:\n        1/0\n    except Exception:\n        pass\n",
         })
         res = loglevel_engine.analyze_logging_config(root)
         self.assertTrue(any(f["id"] == "LOG-004" for f in res["findings"]))
 
-        root = _project({
+        root = _project(self, {
             "app/svc2.py": "import logging\nlogger=logging.getLogger(__name__)\ndef x():\n    try:\n        1/0\n    except Exception as e:\n        logger.error(f'{e}')\n",
         })
         res = loglevel_engine.analyze_logging_config(root)
@@ -202,10 +199,10 @@ class LogLevelEngineTests(unittest.TestCase):
         self.assertTrue(s["request_id"])
         self.assertTrue(s["level_from_env"])
         levels = res.get("levels_used", {})
-        self.assertEqual(levels.get("INFO"), 1)
-        self.assertEqual(levels.get("WARNING"), 1)
-        self.assertEqual(levels.get("ERROR"), 1)
-        self.assertEqual(levels.get("DEBUG", 0), 0)
+        self.assertEqual(levels.get("INFO", {}).get("count"), 1)
+        self.assertEqual(levels.get("WARNING", {}).get("count"), 1)
+        self.assertEqual(levels.get("ERROR", {}).get("count"), 1)
+        self.assertEqual(levels.get("DEBUG", {}).get("count", 0), 0)
         self.assertEqual(res["findings"], [])
 
 
