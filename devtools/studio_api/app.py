@@ -42,8 +42,12 @@ OPENAPI_TAGS = [
 KO_ERROR_TYPES = {
     "int_parsing": "정수여야 합니다",
     "int_type": "정수여야 합니다",
-    "greater_than_equal": "0 이상이어야 합니다",
+    "greater_than_equal": "허용 최솟값 이상이어야 합니다",
+    "less_than_equal": "허용 최댓값 이하여야 합니다",
     "string_type": "문자열이어야 합니다",
+    "string_too_long": "문자열 길이가 허용 범위를 초과했습니다",
+    "too_long": "항목 수가 허용 범위를 초과했습니다",
+    "list_type": "배열([...])여야 합니다",
     "dict_type": "JSON 객체({...})여야 합니다",
     "model_attributes_type": "JSON 객체({...})여야 합니다",
     "json_invalid": "올바른 JSON이 아닙니다",

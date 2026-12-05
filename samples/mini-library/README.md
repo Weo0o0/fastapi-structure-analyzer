@@ -14,3 +14,11 @@ FastAPI 구조 분석기가 분석할 **작은 FastAPI 도서관 API**입니다.
 
 이 폴더는 실행용이 아니라 분석용입니다. 실행해 보고 싶다면 `pip install fastapi uvicorn sqlalchemy` 후
 `uvicorn main:app --port 8000` (이 폴더에서)으로 띄우고, 스튜디오의 ⚡ API테스트에서 호출해 보세요.
+
+## 테스트·도커·CI 실행법 (샘플)
+
+```bash
+pip install -r requirements-dev.txt
+pytest -q
+docker compose up --build
+```

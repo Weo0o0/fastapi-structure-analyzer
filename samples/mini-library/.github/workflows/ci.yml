@@ -1,0 +1,22 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      JWT_SECRET: FAKE-ci-jwt-secret-0000
+      DATABASE_URL: sqlite://
+      LOG_LEVEL: INFO
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: pytest --cov=app -q
+        env:
+          DEMO_NOTIFY_TOKEN: ${{ secrets.DEMO_NOTIFY_TOKEN }}

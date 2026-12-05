@@ -115,6 +115,8 @@ class DocsTests(unittest.TestCase):
             ("get", "/api/audit"), ("get", "/api/alembic"), ("get", "/api/auth_matrix"), ("get", "/api/contracts"),
             ("get", "/api/db_overview"), ("get", "/api/outbound"), ("get", "/api/sandbox/spec"), ("post", "/api/sandbox/run"),
             ("get", "/api/live_errors"), ("post", "/api/live_errors"), ("post", "/api/live_errors/clear"),
+            ("get", "/api/test_map"), ("get", "/api/env_flow"), ("get", "/api/log_config"),
+            ("get", "/api/live_errors/logs"), ("post", "/api/live_errors/logs"),
         }
         got = {(m, p) for p, ops in spec["paths"].items() for m in ops}
         self.assertEqual(got, expected)  # 화면 경로(/, /static, /favicon)는 문서에서 숨김
@@ -219,13 +221,51 @@ class SameResponsesAsLegacyTests(unittest.TestCase):
                      "/api/file?path=main.py", "/api/file?path=nope.py", "/api/file?path=../x.py", "/api/glossary",
                      "/api/xray_list", "/api/xray?path=app/services/book_service.py&func=create_book&line=16",
                      f"/api/trace_detail?id={ep}", f"/api/sandbox/spec?id={ep}", "/api/audit", "/api/alembic",
-                     "/api/auth_matrix", "/api/contracts", "/api/db_overview", "/api/outbound", "/api/live_errors"]
+                     "/api/auth_matrix", "/api/contracts", "/api/db_overview", "/api/outbound", "/api/live_errors",
+                     "/api/test_map", "/api/env_flow", "/api/log_config", "/api/live_errors/logs?levels=ERROR&after=0",
+                     "/api/textfile?path=docker-compose.yml"]
             for p in paths:
                 self.assertEqual(get(legacy.server_address[1], p), get(fast.server_address[1], p), p)
         finally:
             legacy.shutdown()
             legacy.server_close()
             fast.shutdown()
+
+
+class _Day4LogApiMixin:
+    def test_day4_11_live_error_logs_post_validation(self):
+        payload = {"entries": [{"level": "INFO", "logger": "app.test", "message": "hello", "request_id": "abc123"}]}
+        st, data = self.raw("POST", "/api/live_errors/logs", json.dumps(payload).encode(), {"Content-Type": "application/json"})
+        self.assertEqual(st, 200)
+        body = json.loads(data)
+        self.assertEqual(body.get("stored"), 1)
+
+        bad = {"entries": [{"level": "foo", "message": "x"}]}
+        st2, _ = self.raw("POST", "/api/live_errors/logs", json.dumps(bad).encode(), {"Content-Type": "application/json"})
+        self.assertIn(st2, (400, 422))
+
+        st3, _ = self.raw("POST", "/api/live_errors/logs", json.dumps(payload).encode(), {"Content-Type": "text/plain"})
+        self.assertEqual(st3, 415)
+
+        st4, _ = self.raw("POST", "/api/live_errors/logs", json.dumps(payload).encode(), {"Content-Type": "application/json", "Host": "evil.example:9999"})
+        self.assertEqual(st4, 403)
+
+    def test_day4_12_live_error_logs_get_shape(self):
+        payload = {"entries": [{"level": "ERROR", "logger": "app.test", "message": "boom", "request_id": "abc123"}]}
+        st_post, _ = self.raw("POST", "/api/live_errors/logs", json.dumps(payload).encode(), {"Content-Type": "application/json"})
+        self.assertEqual(st_post, 200)
+        st, data = self.raw("GET", "/api/live_errors/logs?levels=ERROR&after=0&limit=10&q=boom")
+        self.assertEqual(st, 200)
+        got = json.loads(data)
+        for key in ["seq", "total", "counts", "dropped", "logs"]:
+            self.assertIn(key, got)
+        self.assertIn("ERROR", got["counts"])
+
+
+for _name, _builder in server_builders():
+    _cls = type(f"Day4LogApi_{_name}", (_Day4LogApiMixin, _RealServerMixin, unittest.TestCase), {"builder": staticmethod(_builder)})
+    globals()[_cls.__name__] = _cls
+del _name, _builder, _cls
 
 
 class EntryPointTests(unittest.TestCase):

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+import loglevel_engine
 
 
 # ---------------------------------------------------------------------------
@@ -48,6 +50,42 @@ class LiveErrorClearIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     file: str | None = None
+
+
+class LogEntryIn(BaseModel):
+    """수준별 로그 1건 (live_errors.py --pipe 또는 외부 로거가 보냄)"""
+    model_config = ConfigDict(extra="ignore")
+
+    level: str = Field(..., description="로그 수준 (DEBUG/INFO/WARNING/ERROR/CRITICAL 및 별칭)")
+    message: str = Field(..., max_length=2000, description="로그 메시지 (저장 시 500자 상한·마스킹)")
+    logger: str | None = Field("", max_length=80, description="로거 이름")
+    time: str | None = Field("", max_length=64, description="로그 시각 문자열")
+    request_id: str | None = Field("", max_length=64, description="요청 ID")
+    extra: dict[str, str] = Field(default_factory=dict, description="추가 필드 (최대 5키)")
+
+    @field_validator("level")
+    @classmethod
+    def _validate_level(cls, v: str) -> str:
+        norm = loglevel_engine.normalize_level(v)
+        if norm is None:
+            raise ValueError(f"지원하지 않는 로그 수준입니다: {v}")
+        return norm
+
+    @field_validator("extra", mode="before")
+    @classmethod
+    def _coerce_extra(cls, v: Any) -> dict[str, str]:
+        if v is None:
+            return {}
+        if not isinstance(v, dict):
+            raise ValueError("JSON 객체({...})여야 합니다")
+        return {str(k): str(val) for k, val in v.items()}
+
+
+class LogBatchIn(BaseModel):
+    """수준별 로그 배치 전송 본문 (최대 200건)"""
+    model_config = ConfigDict(extra="ignore")
+
+    entries: list[LogEntryIn] = Field(..., max_length=200, description="로그 항목 목록 (최대 200건)")
 
 
 # ---------------------------------------------------------------------------

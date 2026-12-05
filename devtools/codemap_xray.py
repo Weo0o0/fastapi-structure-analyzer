@@ -42,6 +42,7 @@ if str(THIS_DIR) not in sys.path:
 
 try:
     import codemap
+    import envflow_engine
 except ImportError as exc:
     print(f"⚠️ 같은 폴더({THIS_DIR})에 codemap.py가 있어야 합니다: {exc}", file=sys.stderr)
     sys.exit(1)
@@ -183,6 +184,7 @@ def read_safe_text_file(root: Path, rel_path: str) -> dict[str, Any]:
             masked_lines.append(f"{m.group(1)}[MASKED]" if m else ln)
         text = "\n".join(masked_lines)
     else:
+        text = envflow_engine.mask_config_text(text, target.name)
         text = codemap.mask_code_secrets(text)
 
     return {"path": rel_path, "is_binary": False, "size": size, "content": text}

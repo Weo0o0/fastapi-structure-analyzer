@@ -46,6 +46,10 @@ IGNORE_DIRS = {
 IGNORE_FILES = {"codemap.py", "logclean.py"}
 HTTP_METHODS = {"get", "post", "put", "patch", "delete", "options", "head"}
 
+
+def _inside_root(p: Path, root_res: Path) -> bool:
+    return p.resolve().is_relative_to(root_res)
+
 SECRET_RE = re.compile(
     r"((?:password|passwd|pwd|secret|api_?key|token|private_?key)\s*=\s*['\"])([^'\"]+)(['\"])",
     re.I,
@@ -1078,14 +1082,18 @@ GLOSSARY_CHAPTERS: list[dict[str, Any]] = [
 
 def build_project_glossary(root: Path) -> list[dict[str, Any]]:
     py_files: list[Path] = []
+    root_res = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(
             d for d in dirnames
             if d not in IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
+            and not (Path(dirpath) / d).is_symlink()
         )
         for fn in sorted(filenames):
             if fn.endswith(".py") and fn not in IGNORE_FILES:
-                py_files.append(Path(dirpath) / fn)
+                p = Path(dirpath) / fn
+                if _inside_root(p, root_res):
+                    py_files.append(p)
 
     file_contents: list[tuple[str, list[str]]] = []
     for p in py_files:
@@ -1127,14 +1135,18 @@ def build_project_glossary(root: Path) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 def scan_project(root: Path) -> dict[str, Any]:
     py_files: list[Path] = []
+    root_res = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(
             d for d in dirnames
             if d not in IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info")
+            and not (Path(dirpath) / d).is_symlink()
         )
         for fn in sorted(filenames):
             if fn.endswith(".py") and fn not in IGNORE_FILES:
-                py_files.append(Path(dirpath) / fn)
+                p = Path(dirpath) / fn
+                if _inside_root(p, root_res):
+                    py_files.append(p)
 
     module_to_file: dict[str, str] = {}
     for p in py_files:
@@ -1580,12 +1592,16 @@ def scan_project(root: Path) -> dict[str, Any]:
 
 def compute_fingerprint(root: Path) -> str:
     entries = []
+    root_res = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in IGNORE_DIRS and not d.startswith("."))
+        dirnames[:] = sorted(d for d in dirnames if d not in IGNORE_DIRS and not d.startswith(".")
+                             and not (Path(dirpath) / d).is_symlink())
         for fn in sorted(filenames):
             if fn.endswith(".py") and fn not in IGNORE_FILES:
                 p = Path(dirpath) / fn
                 try:
+                    if not _inside_root(p, root_res):
+                        continue
                     st = p.stat()
                     entries.append(f"{p.relative_to(root).as_posix()}:{int(st.st_mtime_ns)}:{st.st_size}")
                 except OSError:
