@@ -109,22 +109,20 @@ class LogLevelEngineTests(unittest.TestCase):
         self.assertEqual(len(after_state["events"]), len(before["events"]) + 1)
 
     def test_14_notifying_log_engine_feed_and_traceback(self):
-        # shortcut: 네트워크 전송은 주입 가능한 post_logs 인자로 대체
+        # shortcut: 네트워크 전송은 주입 가능한 post_logs·notify_error 인자로 대체
         sent = []
+        notified = []
 
         def fake_post(entries):
             sent.extend(entries)
             return True
 
-        eng = None
-        for args in [(), (REPO / "samples" / "mini-library",)]:
-            try:
-                eng = live_errors.NotifyingLogEngine(*args, post_logs=fake_post)
-                break
-            except TypeError:
-                continue
-        if eng is None:
-            eng = live_errors.NotifyingLogEngine(post_logs=fake_post)
+        eng = live_errors.NotifyingLogEngine(
+            REPO / "samples" / "mini-library",
+            post_logs=fake_post,
+            notify_error=lambda payload, url: notified.append(payload) or True,
+            start_flusher=False,
+        )
         lines = [
             '{"level":"DEBUG","logger":"app","message":"d"}',
             "INFO:     127.0.0.1:1 - \"GET / HTTP/1.1\" 200 OK",
@@ -137,15 +135,10 @@ class LogLevelEngineTests(unittest.TestCase):
         ]
         for line in lines:
             eng.feed_line(line)
-        # flush pending if engine buffers
-        if hasattr(eng, "flush_pending"):
-            eng.flush_pending()
-        pending = list(getattr(eng, "_pending", []))
-        if not pending and sent:
-            pending = sent
-        self.assertGreaterEqual(len(pending), 5)
-        joined = " ".join(str(x.get("message", "")) for x in pending)
-        self.assertIn("Traceback", joined)
+        eng.close()
+        self.assertEqual(len(sent), 5)
+        self.assertIn("Traceback", sent[-1]["message"])
+        self.assertTrue(any(ev.get("severity") == "ERROR" for ev in notified))
 
     def test_15_analyze_logging_config_cases(self):
         root = _project(self, {
@@ -172,6 +165,12 @@ class LogLevelEngineTests(unittest.TestCase):
         res = loglevel_engine.analyze_logging_config(root)
         self.assertEqual(res["summary"]["style"], "none")
         self.assertTrue(any(f["id"] == "LOG-001" for f in res["findings"]))
+
+        root = _project(self, {
+            "app/a.py": "import logging\nlogging.basicConfig(level=logging.DEBUG)\n",
+        })
+        res = loglevel_engine.analyze_logging_config(root)
+        self.assertTrue(any(f["id"] == "LOG-002" for f in res["findings"]))
 
         root = _project(self, {
             "app/routers/r.py": "def x():\n    print('a')\n    print('b')\n    print('c')\n",

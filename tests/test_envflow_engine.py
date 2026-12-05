@@ -83,22 +83,32 @@ services:
         f = next(x for x in res["files"] if x["path"] == "docker-compose.yml")
         self.assertFalse(f["parsed"])
         self.assertTrue(res["warnings"])
+        root2 = _project(self, {"docker-compose.yml": "services:\n  api: &a\n    image: x\n"})
+        res2 = envflow_engine.analyze_env_flow(root2)
+        f2 = next(x for x in res2["files"] if x["path"] == "docker-compose.yml")
+        self.assertFalse(f2["parsed"])
+        self.assertTrue(res2["warnings"])
 
     def test_07_compose_env_value_kinds(self):
-        data, _ = envflow_engine.parse_yaml_lite("""
+        root = _project(self, {
+            "docker-compose.yml": """
 services:
   api:
+    build: .
     environment:
       - A=1
       - B
   worker:
+    build: .
     environment:
       C: "2"
-""")
-        env = data["services"]["api"]["environment"]
-        self.assertEqual(env[0], "A=1")
-        self.assertEqual(env[1], "B")
-        self.assertEqual(data["services"]["worker"]["environment"]["C"], "2")
+""",
+        })
+        res = envflow_engine.analyze_env_flow(root)
+        kinds = {v["name"]: [d["value_kind"] for d in v["defined_in"]] for v in res["variables"]}
+        self.assertIn("literal", kinds["A"])
+        self.assertIn("empty", kinds["B"])
+        self.assertIn("literal", kinds["C"])
 
     def test_08_interpolation_and_dotenv_link(self):
         root = _project(self, {
