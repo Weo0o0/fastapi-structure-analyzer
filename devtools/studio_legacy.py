@@ -34,10 +34,13 @@ import audit_engine
 import auth_matrix
 import contract_engine
 import db_diff
+import envflow_engine
 import live_errors
+import loglevel_engine
 import outbound_coverage
 import sandbox_proxy
 import studio_ui
+import testmap_engine
 import trace_engine
 
 MAX_POST_BYTES = 2 * 1024 * 1024
@@ -198,6 +201,34 @@ def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
                 self._send_json(error_store.get_state())
                 return
 
+            if parsed.path == "/api/live_errors/logs":
+                levels_raw = qs.get("levels", [None])[0]
+                level_set: set[str] | None = None
+                if levels_raw is not None and levels_raw.strip():
+                    parsed_lvls: set[str] = set()
+                    for tok in (t.strip() for t in levels_raw.split(",") if t.strip()):
+                        norm = loglevel_engine.normalize_level(tok)
+                        if norm is None:
+                            self._send_json({"error": f"지원하지 않는 로그 수준입니다: {tok}"}, status=400)
+                            return
+                        parsed_lvls.add(norm)
+                    level_set = parsed_lvls or None
+                try:
+                    after = int(qs.get("after", ["0"])[0])
+                    limit = int(qs.get("limit", ["200"])[0])
+                except ValueError:
+                    self._send_json({"error": "after·limit 파라미터는 정수여야 합니다."}, status=400)
+                    return
+                if after < 0 or not (1 <= limit <= 500):
+                    self._send_json({"error": "after는 0 이상, limit는 1~500 범위여야 합니다."}, status=400)
+                    return
+                q_str = qs.get("q", [""])[0]
+                if len(q_str) > 100:
+                    self._send_json({"error": "검색어(q)는 100자 이하여야 합니다."}, status=400)
+                    return
+                self._send_json(error_store.get_logs(levels=level_set, after=after, limit=limit, q=q_str))
+                return
+
             # --- 나머지 20% (인증·계약서·DB실데이터·외부/테스트) 신규 라우트 ---
             if parsed.path == "/api/auth_matrix":
                 self._send_json(auth_matrix.analyze_auth_matrix(root))
@@ -213,6 +244,18 @@ def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
 
             if parsed.path == "/api/outbound":
                 self._send_json(outbound_coverage.analyze_outbound_and_coverage(root))
+                return
+
+            if parsed.path == "/api/test_map":
+                self._send_json(testmap_engine.analyze_test_map(root))
+                return
+
+            if parsed.path == "/api/env_flow":
+                self._send_json(envflow_engine.analyze_env_flow(root))
+                return
+
+            if parsed.path == "/api/log_config":
+                self._send_json(loglevel_engine.analyze_logging_config(root))
                 return
 
             self.send_error(404)
@@ -244,6 +287,39 @@ def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
             if parsed.path == "/api/live_errors/clear":
                 st = error_store.clear(payload.get("file"))
                 self._send_json({"ok": True, "state": st})
+                return
+
+            if parsed.path == "/api/live_errors/logs":
+                entries = payload.get("entries")
+                if not isinstance(entries, list):
+                    self._send_json({"error": "entries는 배열([...])여야 합니다."}, status=400)
+                    return
+                if len(entries) > 200:
+                    self._send_json({"error": "entries는 한 번에 최대 200건까지 허용됩니다."}, status=400)
+                    return
+                for item in entries:
+                    if not isinstance(item, dict):
+                        self._send_json({"error": "각 로그 항목은 JSON 객체여야 합니다."}, status=400)
+                        return
+                    lvl = item.get("level")
+                    msg = item.get("message")
+                    if not isinstance(lvl, str) or loglevel_engine.normalize_level(lvl) is None:
+                        self._send_json({"error": f"지원하지 않는 로그 수준입니다: {lvl!r}"}, status=400)
+                        return
+                    if not isinstance(msg, str) or len(msg) > 2000:
+                        self._send_json({"error": "message는 2000자 이하 문자열이어야 합니다."}, status=400)
+                        return
+                    if item.get("logger") is not None and (not isinstance(item["logger"], str) or len(item["logger"]) > 80):
+                        self._send_json({"error": "logger는 80자 이하 문자열이어야 합니다."}, status=400)
+                        return
+                    if item.get("request_id") is not None and (not isinstance(item["request_id"], str) or len(item["request_id"]) > 64):
+                        self._send_json({"error": "request_id는 64자 이하 문자열이어야 합니다."}, status=400)
+                        return
+                    if item.get("extra") is not None and not isinstance(item["extra"], dict):
+                        self._send_json({"error": "extra는 JSON 객체여야 합니다."}, status=400)
+                        return
+                stored = error_store.record_logs(entries)
+                self._send_json({"stored": stored, "seq": error_store.log_seq})
                 return
 
             self.send_error(404)
