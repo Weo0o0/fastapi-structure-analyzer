@@ -17,30 +17,14 @@ if str(DEVTOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(DEVTOOLS_DIR))
 
 from project_root import ensure_import_paths
+from testmap_engine import analyze_test_map
 
 HTTP_CLIENT_MODS = {"httpx", "requests", "aiohttp"}
 HTTP_CALL_METHODS = {"get", "post", "put", "patch", "delete", "request", "head"}
-TEST_CLIENT_NAMES = {"client", "async_client", "ac", "test_client", "http_client", "api_client"}
 
 
 def _u(node: ast.AST | None, codemap_mod: Any) -> str:
     return codemap_mod.safe_unparse(node)
-
-
-def _path_template_to_regex(template: str) -> re.Pattern:
-    # /books/{book_id}/cover -> ^/books/[^/]+/cover$
-    escaped = re.escape(template.rstrip("/") or "/")
-    pattern = re.sub(r"\\\{[^}]+\\\}", r"[^/]+", escaped)
-    return re.compile(rf"^{pattern}$")
-
-
-def _normalize_test_url(raw: str) -> str:
-    s = raw.strip()
-    s = re.sub(r"^https?://[^/]+", "", s)
-    s = s.split("?", 1)[0]
-    if not s.startswith("/"):
-        s = "/" + s
-    return s.rstrip("/") or "/"
 
 
 def _scan_upload_dirs(root: Path) -> list[dict[str, Any]]:
@@ -89,7 +73,6 @@ def analyze_outbound_and_coverage(root: Path) -> dict[str, Any]:
     upload_handlers: list[dict[str, Any]] = []
 
     test_files: list[str] = []
-    tested_calls: list[dict[str, Any]] = []   # {method, path, file, line, test_func}
 
     for f in proj["files"]:
         rel = f["path"]
@@ -111,36 +94,7 @@ def analyze_outbound_and_coverage(root: Path) -> dict[str, Any]:
         )
         if is_test_file:
             test_files.append(rel)
-
-        # 테스트 파일에서 TestClient / AsyncClient 호출 수집
-        if is_test_file:
-            for node in tree.body:
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-                    for sub in ast.walk(node):
-                        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
-                            m_attr = sub.func.attr.lower()
-                            owner = _u(sub.func.value, codemap).split(".")[-1].lower()
-                            if m_attr in HTTP_CALL_METHODS and (owner in TEST_CLIENT_NAMES or "client" in owner) and sub.args:
-                                arg0 = sub.args[0]
-                                if isinstance(arg0, ast.Constant) and isinstance(arg0.value, str):
-                                    url_val = arg0.value
-                                elif isinstance(arg0, ast.JoinedStr):
-                                    # f"/books/{book_id}" -> "/books/SAMPLE"
-                                    parts = []
-                                    for v in arg0.values:
-                                        parts.append(str(v.value) if isinstance(v, ast.Constant) else "SAMPLE")
-                                    url_val = "".join(parts)
-                                else:
-                                    url_val = ""
-                                if url_val:
-                                    tested_calls.append({
-                                        "method": m_attr.upper(),
-                                        "path": _normalize_test_url(url_val),
-                                        "file": rel,
-                                        "line": sub.lineno,
-                                        "test_func": node.name,
-                                    })
-            continue
+            continue  # 테스트 파일의 호출은 아래 테스트 지도 엔진이 따로 읽습니다
 
         # 일반 백엔드 파일: 외부 HTTP 호출 / BackgroundTasks / UploadFile 처리 분석
         for node in ast.walk(tree):
@@ -202,18 +156,19 @@ def analyze_outbound_and_coverage(root: Path) -> dict[str, Any]:
                         "missing_warning": "" if len(checks) >= 2 else "확장자·크기 제한·안전한 파일명(UUID) 검증 여부를 확인하세요.",
                     })
 
-    # 4) 엔드포인트별 pytest 커버리지 매칭
+    # 4) 엔드포인트별 pytest 커버리지: 테스트 지도 엔진의 결과(픽스처·헬퍼·클래스 메서드 포함)로 채웁니다.
+    tm = analyze_test_map(root, proj)
+    calls_by_ep: dict[str, list[dict[str, Any]]] = {}
+    for t in tm["tests"]:
+        for c in t["calls"]:
+            if c["endpoint"]:
+                calls_by_ep.setdefault(c["endpoint"], []).append({
+                    "method": c["method"], "path": c["path"], "file": c["file"], "line": c["line"], "test_func": t["func"],
+                })
     ep_coverage: list[dict[str, Any]] = []
     covered_count = 0
-    for ep in proj["endpoints"]:
-        regex = _path_template_to_regex(ep["full_path"])
-        matched_tests = [
-            tc for tc in tested_calls
-            if tc["method"] == ep["method"] and regex.match(tc["path"])
-        ]
-        is_covered = len(matched_tests) > 0
-        if is_covered:
-            covered_count += 1
+    for ep, row in zip(proj["endpoints"], tm["endpoints"]):
+        covered_count += row["covered"]
         ep_coverage.append({
             "id": ep["id"],
             "method": ep["method"],
@@ -221,8 +176,8 @@ def analyze_outbound_and_coverage(root: Path) -> dict[str, Any]:
             "func_name": ep["func_name"],
             "file": ep["file"],
             "line": ep["line"],
-            "covered": is_covered,
-            "tests": matched_tests[:5],
+            "covered": row["covered"],
+            "tests": calls_by_ep.get(row["id"], [])[:5],
         })
 
     total_eps = len(proj["endpoints"])
