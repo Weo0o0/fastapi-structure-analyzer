@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import http.client
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import unittest
@@ -198,15 +200,46 @@ class Day4UiStringTests(unittest.TestCase):
 
     def test_request_id_and_day4_file_links_use_safe_dom_values(self):
         render_logs = self.js.split("function renderLiveLogs()", 1)[1].split("function renderLiveLogConfig()", 1)[0]
-        self.assertNotIn("setLiveLogQuery('${esc(log.request_id)}')", render_logs)
-        self.assertIn('data-request-id="${esc(log.request_id)}"', render_logs)
-        self.assertIn("setLiveLogQuery(this.dataset.requestId)", render_logs)
-        for render, end in (("function renderTestMap(", "function renderEnvFlow("),
-                             ("function renderEnvFlow(", "/* ================== API 추적"),
-                             ("function renderLiveLogConfig()", "const _stOrigRenderAll")):
+        self.assertIn('data-req="${esc(log.request_id)}"', render_logs)
+        self.assertIn('closest("[data-req]")', render_logs)
+        self.assertIn("setLiveLogQuery(b.dataset.req)", render_logs)
+        self.assertIn('id="liveLogList"', render_logs)
+        self.assertIn('class="mini-chip" data-req=', render_logs)
+        renders = (("function renderTestMap(", "function renderEnvFlow("),
+                   ("function renderEnvFlow(", "/* ================== API 추적"),
+                   ("function renderLiveLogs()", "function renderLiveLogConfig()"),
+                   ("function renderLiveLogConfig()", "const _stOrigRenderAll"))
+        for render, end in renders:
             body = self.js.split(render, 1)[1].split(end, 1)[0]
-            self.assertNotRegex(body, r"(?:jumpCode|onTreeFileClick)\('`?\$\{esc\(")
-            self.assertIn("this.dataset.file", body)
+            self.assertNotRegex(body, r"onclick\s*=\s*['\"][^'\"]*esc\(")
+        for key in ("t.file", "f.file", "o.file", "def.file", "read.file", "log.file", "loc.file", "p.file"):
+            self.assertIn(f'data-jump="${{esc({key})}}"', self.js)
+        self.assertIn('closest("[data-jump]")', self.js)
+        self.assertIn('document.addEventListener("click"', self.js)
+        self.assertIn("Number(link.dataset.line) || 1", self.js)
+        self.assertIn('else onTreeFileClick(link.dataset.jump, false)', self.js)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_request_id_is_rendered_without_inline_handler(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const fn = source.slice(source.indexOf('function renderLiveLogs()'), source.indexOf('function renderLiveLogConfig()'));
+const list = { addEventListener() {}, scrollHeight: 0 };
+const body = { innerHTML: '' };
+const context = {
+  document: { getElementById(id) { return id === 'liveErrBody' ? body : id === 'liveLogList' ? list : null; } },
+  LIVE_LOGS: [{ time: '', level: 'INFO', logger: 'x', message: 'ok', request_id: "');alert(1);//" }],
+  LIVE_LEVELS: [], LIVE_LOG_LEVELS: [], LIVE_LOG_COUNTS: {}, LIVE_LOG_QUERY: '', LIVE_LOG_PAUSED: false,
+  LIVE_LOG_SCROLL: false, LIVE_LEVEL_COLORS: {}, SHOW_HINTS: false,
+  esc(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); },
+  setLiveLogQuery() {},
+};
+vm.runInNewContext(fn + '; renderLiveLogs();', context);
+if (/onclick=[^>]*setLiveLogQuery/.test(body.innerHTML) || !body.innerHTML.includes('data-req=')) process.exit(1);
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/studio.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_log_config_and_errors_render_user_text_escaped(self):
         self.assertIn("function renderLiveLogConfig()", self.js)
@@ -229,12 +262,15 @@ class Day4UiStringTests(unittest.TestCase):
         self.assertIn("lessonChip(f.lesson", render_envflow)
         self.assertIn("lessonChip(f.lesson", render_logcfg)
 
-    def test_uncovered_endpoints_use_red_text_color(self):
+    def test_uncovered_endpoints_use_muted_text_and_red_dot(self):
         render_testmap = self.js.split("function renderTestMap(", 1)[1].split("function renderEnvFlow(", 1)[0]
         self.assertIn("testmap-uncovered", render_testmap)
+        self.assertIn('background:var(${ep.covered ? "--green" : "--red"})', render_testmap)
         added_css = self.css.split("/* day4:start */", 1)[1].split("/* day4:end */", 1)[0]
         self.assertIn(".testmap-uncovered", added_css)
-        self.assertIn("var(--red)", added_css)
+        self.assertIn(".testmap-uncovered, .testmap-uncovered .mini-chip { color: var(--muted); }", added_css)
+        dot = added_css.split(".testmap-dot", 1)[1].split("}", 1)[0]
+        self.assertNotIn("color:", dot)
 
 
 class XraySnippetTests(unittest.TestCase):

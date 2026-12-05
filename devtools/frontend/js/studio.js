@@ -1,5 +1,12 @@
 // js/studio.js — 스튜디오 기능 (xray.js 위에 덧씌움: 추적·진단·샌드박스·에러 점멸)
 // 전역 함수/변수를 공유합니다. index.html에서 map.js → xray.js → studio.js 순서로 불러와야 합니다.
+document.addEventListener("click", (e) => {
+  const link = e.target.closest("[data-jump]");
+  if (!link) return;
+  if (link.dataset.jump.endsWith(".py")) jumpCode(link.dataset.jump, Number(link.dataset.line) || 1);
+  else onTreeFileClick(link.dataset.jump, false);
+});
+
 function closeStudioModal(id) {
   const el = document.getElementById(id);
   if (el) el.classList.remove("open");
@@ -338,15 +345,15 @@ function renderTestMap(d, body) {
     <div class="sec-box"><div class="sec-title">엔드포인트별 테스트 보호 현황</div>
       ${(d.endpoints || []).map(ep => `<div class="${ep.covered ? "" : "testmap-uncovered"}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line);">
         <span class="code-pill cp-val">${esc(ep.method)}</span><span class="mono">${esc(ep.path)}</span><span class="testmap-dot" style="background:var(${ep.covered ? "--green" : "--red"});"></span>
-        ${ep.covered ? (ep.tests || []).map(t => `<span class="line-jump mono" data-file="${esc(t.file)}" onclick="jumpCode(this.dataset.file, ${t.line || 1})">${typeIcon('test')} ${esc(t.func)}</span><span class="mini-chip" style="color:var(--muted);">${esc(viaLabel(t.via))}</span>`).join("") : `<span class="mini-chip">테스트 없음</span>`}
+        ${ep.covered ? (ep.tests || []).map(t => `<span class="line-jump mono" data-jump="${esc(t.file)}" data-line="${Number(t.line) || 1}">${typeIcon('test')} ${esc(t.func)}</span><span class="mini-chip" style="color:var(--muted);">${esc(viaLabel(t.via))}</span>`).join("") : `<span class="mini-chip">테스트 없음</span>`}
         ${(ep.status_asserts || []).map(code => `<span class="code-pill ${code < 300 ? "cp-ok" : "cp-err"}">${esc(code)}</span>`).join("")}
       </div>`).join("")}
     </div>
     <div class="sec-box"><div class="sec-title">픽스처 체인</div><div class="flow-wrap">
       ${(d.fixtures || []).map(f => `<div class="flow-node"><span class="flow-dot"></span><div><strong>${esc(f.name)}</strong> <span class="mini-chip">${esc(f.scope)}</span> ${f.yields ? `<span class="mini-chip">정리 있음</span>` : ""}
-        <span class="line-jump mono" data-file="${esc(f.file)}" onclick="jumpCode(this.dataset.file, ${f.line})">${esc(f.file)}:${f.line}</span><div class="mono" style="color:var(--muted);">${esc((f.depends_on || []).join(" → ") || "시작 픽스처")}</div></div></div>`).join("") || `<div class="sec-box">픽스처가 없습니다.</div>`}
+        <span class="line-jump mono" data-jump="${esc(f.file)}" data-line="${Number(f.line) || 1}">${esc(f.file)}:${f.line}</span><div class="mono" style="color:var(--muted);">${esc((f.depends_on || []).join(" → ") || "시작 픽스처")}</div></div></div>`).join("") || `<div class="sec-box">픽스처가 없습니다.</div>`}
     </div></div>
-    ${(d.overrides || []).map(o => `<div class="node-card" style="padding:9px;margin-bottom:8px;">${esc(o.target)} → ${esc(o.replacement)} <span class="line-jump mono" data-file="${esc(o.file)}" onclick="jumpCode(this.dataset.file, ${o.line})">${esc(o.file)}:${o.line}</span> <span class="mini-chip">${o.cleared ? "정리됨" : "정리 안 됨(의심)"}</span></div>`).join("")}
+    ${(d.overrides || []).map(o => `<div class="node-card" style="padding:9px;margin-bottom:8px;">${esc(o.target)} → ${esc(o.replacement)} <span class="line-jump mono" data-jump="${esc(o.file)}" data-line="${Number(o.line) || 1}">${esc(o.file)}:${o.line}</span> <span class="mini-chip">${o.cleared ? "정리됨" : "정리 안 됨(의심)"}</span></div>`).join("")}
     ${(d.notes || []).map(n => `<div class="finding-card"><strong>${esc(n.title)}${String(n.title || "").includes("의심") ? "" : " 의심"}</strong> ${lessonChip(n.lesson || "P23")}<div>무엇인가요? ${esc(n.what || "")}</div><div>왜 중요한가요? ${esc(n.why || "")}</div><div>어떻게 고치나요? ${esc(n.fix || "")}</div></div>`).join("")}
     ${SHOW_HINTS ? `<div class="code-hint">오버라이드는 운영 DB 대신 테스트 DB를 꽂는 장치입니다(P23). 픽스처 scope가 function이면 테스트마다 새로 만들어집니다.</div>` : ""}
     ${(d.warnings || []).map(w => `<div class="sec-box">${esc(w)}</div>`).join("")}
@@ -358,8 +365,8 @@ function renderEnvFlow(d, body) {
   const s = d.summary || {};
   body.innerHTML = `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px;"><span class="mini-chip">변수 ${s.variables || 0}</span><span class="mini-chip">서비스 ${s.services || 0}</span><span class="mini-chip">워크플로 ${s.workflows || 0}</span><span class="mini-chip">진단 ${s.findings || 0}</span></div>
     <div class="sec-box"><div class="sec-title">환경변수 흐름</div>${(d.variables || []).map(v => `<div class="node-card" style="padding:9px;margin-bottom:8px;"><strong class="mono">${esc(v.name)}</strong> <span class="mini-chip">${esc(v.scope || "runtime")}</span> <span class="mini-chip">${esc(v.status || "ok")}</span>
-      <div class="flow-wrap" style="margin-top:8px;">${(v.flow || []).map((step, i) => `<div class="flow-node"><span class="flow-dot"></span><div class="mono">${esc(step)}</div></div>`).join("") || (v.defined_in || []).map(def => `<div class="flow-node"><span class="flow-dot"></span><div><span class="line-jump mono" data-file="${esc(def.file)}" onclick="onTreeFileClick(this.dataset.file, false)">${esc(def.file)}:${def.line}</span> ${esc(def.kind)} <span class="code-pill cp-val">${esc(def.value_kind)}</span> ${esc(def.value_preview || "")}</div></div>`).join("")}
-      ${(v.read_in_code || []).map(read => `<div class="flow-node"><span class="flow-dot"></span><div><span class="line-jump mono" data-file="${esc(read.file)}" onclick="jumpCode(this.dataset.file, ${read.line})">${esc(read.file)}:${read.line}</span> ${esc(read.how)} (${esc(read.default_kind)})</div></div>`).join("")}</div>
+      <div class="flow-wrap" style="margin-top:8px;">${(v.flow || []).map((step, i) => `<div class="flow-node"><span class="flow-dot"></span><div class="mono">${esc(step)}</div></div>`).join("") || (v.defined_in || []).map(def => `<div class="flow-node"><span class="flow-dot"></span><div><span class="line-jump mono" data-jump="${esc(def.file)}" data-line="${Number(def.line) || 1}">${esc(def.file)}:${def.line}</span> ${esc(def.kind)} <span class="code-pill cp-val">${esc(def.value_kind)}</span> ${esc(def.value_preview || "")}</div></div>`).join("")}
+      ${(v.read_in_code || []).map(read => `<div class="flow-node"><span class="flow-dot"></span><div><span class="line-jump mono" data-jump="${esc(read.file)}" data-line="${Number(read.line) || 1}">${esc(read.file)}:${read.line}</span> ${esc(read.how)} (${esc(read.default_kind)})</div></div>`).join("")}</div>
       ${(v.consumer ? `<div class="mini-chip">${esc(v.consumer)}</div>` : "")}</div>`).join("") || `<div class="sec-box">환경변수가 없습니다.</div>`}</div>
     ${(d.hostname_notes || []).map(h => `<div class="sec-box"><strong>${esc(h.service)}</strong><div>호스트: ${esc(h.from_host || "")}</div><div>컨테이너 간: ${esc(h.from_other_container || "")}</div></div>`).join("")}
     ${(d.services || []).map(x => `<div class="sec-box"><strong>${esc(x.name)}</strong> ${esc(x.image || x.build || "")} <span class="mini-chip">포트 ${(x.ports || []).map(p => `${esc(p.host)}:${esc(p.container)}`).join(", ")}</span></div>`).join("")}
@@ -942,11 +949,16 @@ function renderLiveLogs() {
   ${LIVE_LOGS.length ? `<div id="liveLogList" class="sec-box" style="max-height:58vh;overflow:auto;" onscroll="LIVE_LOG_SCROLL = this.scrollHeight - this.scrollTop - this.clientHeight < 30">
     ${LIVE_LOGS.map(log => { const tm = log.time_label || log.time || ""; const time = tm.includes("T") ? tm.slice(11, 19) : (tm.match(/\d{2}:\d{2}:\d{2}/) || [tm])[0]; const color = LIVE_LEVEL_COLORS[log.level] || "--text"; return `<div class="mini-pre mono" style="display:flex;gap:9px;align-items:flex-start;white-space:pre-wrap;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:5px 2px;">
       <span style="color:var(${color});${log.level === "CRITICAL" ? "font-weight:600;" : ""}">${esc(time)} ${esc(log.level)}</span>
-      ${log.file ? `<span class="line-jump mono" data-file="${esc(log.file)}" onclick="jumpCode(this.dataset.file, 1)">${esc(log.logger)}</span>` : `<span>${esc(log.logger)}</span>`}
-      <span style="flex:1;overflow-wrap:anywhere;">${esc(log.message)}</span>${log.request_id ? `<button class="mini-chip" data-request-id="${esc(log.request_id)}" onclick="setLiveLogQuery(this.dataset.requestId)">req ${esc(log.request_id.slice(0, 8))}</button>` : ""}
+      ${log.file ? `<span class="line-jump mono" data-jump="${esc(log.file)}" data-line="1">${esc(log.logger)}</span>` : `<span>${esc(log.logger)}</span>`}
+      <span style="flex:1;overflow-wrap:anywhere;">${esc(log.message)}</span>${log.request_id ? `<button class="mini-chip" data-req="${esc(log.request_id)}">req ${esc(log.request_id.slice(0, 8))}</button>` : ""}
     </div>`; }).join("")}
   </div>` : `<div class="sec-box">로그가 아직 없습니다. <code>uvicorn main:app 2&gt;&amp;1 | python devtools/live_errors.py --pipe</code> 로 연결해 보세요 (P28)</div>`}
   ${SHOW_HINTS ? `<div class="code-hint">DEBUG는 개발 중 자세히, INFO는 평소 흐름, WARNING은 이상한 징후, ERROR는 실패, CRITICAL은 서비스 중단급입니다. 운영에서는 보통 INFO 이상을 봅니다.</div>` : ""}`;
+  const list = document.getElementById("liveLogList");
+  if (list) list.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-req]");
+    if (b) setLiveLogQuery(b.dataset.req);
+  });
   if (LIVE_LOG_SCROLL) { const list = document.getElementById("liveLogList"); if (list) list.scrollTop = list.scrollHeight; }
 }
 
@@ -957,8 +969,8 @@ function renderLiveLogConfig() {
   if (d.error) { body.innerHTML = `<div class="sec-box">${esc(d.error)}</div>`; return; }
   const s = d.summary || {};
   body.innerHTML = `<div class="sec-box"><div style="display:flex;gap:5px;flex-wrap:wrap;">${[["스타일", s.style], ["수준", s.root_level], ["환경변수로 변경 가능", s.level_from_env], ["JSON 형식", s.structured_json], ["요청 ID", s.request_id]].map(([k,v]) => `<span class="mini-chip">${esc(k)}: ${esc(v == null ? "없음" : v)}</span>`).join("")}</div></div>
-    ${(d.levels_used ? Object.entries(d.levels_used) : []).map(([level, info]) => `<div class="sec-box"><strong>${esc(level)}</strong> <span class="code-pill cp-val">${esc(info.count || 0)}</span>${(info.locations || []).map(loc => `<span class="line-jump mono" data-file="${esc(loc.file)}" onclick="jumpCode(this.dataset.file, ${loc.line})">${esc(loc.file)}:${loc.line}</span>`).join("")}</div>`).join("")}
-    ${(d.config_points || []).map(p => `<div class="sec-box"><strong>${esc(p.kind)}</strong> ${esc(p.detail || "")} <span class="line-jump mono" data-file="${esc(p.file)}" onclick="jumpCode(this.dataset.file, ${p.line})">${esc(p.file)}:${p.line}</span></div>`).join("")}
+    ${(d.levels_used ? Object.entries(d.levels_used) : []).map(([level, info]) => `<div class="sec-box"><strong>${esc(level)}</strong> <span class="code-pill cp-val">${esc(info.count || 0)}</span>${(info.locations || []).map(loc => `<span class="line-jump mono" data-jump="${esc(loc.file)}" data-line="${Number(loc.line) || 1}">${esc(loc.file)}:${loc.line}</span>`).join("")}</div>`).join("")}
+    ${(d.config_points || []).map(p => `<div class="sec-box"><strong>${esc(p.kind)}</strong> ${esc(p.detail || "")} <span class="line-jump mono" data-jump="${esc(p.file)}" data-line="${Number(p.line) || 1}">${esc(p.file)}:${p.line}</span></div>`).join("")}
     ${(d.findings || []).map(f => `<div class="finding-card"><strong>${esc(f.title)}</strong> ${lessonChip(f.lesson || "P28")}<div>무엇인가요? ${esc(f.what)}</div><div>왜 중요한가요? ${esc(f.why)}</div><div>어떻게 고치나요? ${esc(f.fix)}</div></div>`).join("")}
     ${(d.warnings || []).map(w => `<div class="sec-box">${esc(w)}</div>`).join("")}`;
 }
