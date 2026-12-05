@@ -43,7 +43,6 @@ class TestMapEngineTests(unittest.TestCase):
         outside.write_text("def test_OUTSIDE_LINK_MARKER(): pass\n", encoding="utf-8")
         inside = _write(root, "tests/test_inside.py", "def test_INTERNAL_LINK_MARKER(): pass\n")
         try:
-            (root / "tests").mkdir()
             (root / "tests" / "test_escape.py").symlink_to(outside)
             (root / "tests" / "test_inside_link.py").symlink_to(inside)
             (root / "linked_dir").symlink_to(outside.parent, target_is_directory=True)
