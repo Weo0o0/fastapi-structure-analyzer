@@ -1,0 +1,19 @@
+{
+  "app/author.py": "UTIL",
+  "app/score.py": "UTIL",
+  "app/report.py": "UTIL",
+  "app/latest.py": "UTIL",
+  "app/contest_rules.py": "UTIL",
+  "app/session_notes.py": "UTIL",
+  "app/doc_helpers.py": "UTIL",
+  "app/settings.py": "CONFIG",
+  "app/deps.py": "CONFIG",
+  "app/database.py": "DB_CONFIG",
+  "app/models.py": "MODEL",
+  "app/routers/books.py": "ROUTER",
+  "app/services/book_service.py": "SERVICE",
+  "scripts/main.py": "UTIL",
+  "main.py": "ENTRY",
+  "tests/test_api.py": "TEST",
+  "tests/conftest.py": "TEST"
+}

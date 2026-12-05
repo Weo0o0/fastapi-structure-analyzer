@@ -1,0 +1,24 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+__MACOSX/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
+logs/
+.env
+# 학습용 샘플의 .env는 가짜 값(FAKE)이며 마스킹 데모용으로 일부러 포함합니다
+!samples/mini-library/.env
+.env.*
+!.env.example
+# 로컬 DB·캐시 (샘플 데모용 DB 1개만 예외로 포함: 가짜 데이터 2행)
+*.db
+*.sqlite3
+!samples/mini-library/library.db
+.pytest_cache/
+.coverage
+htmlcov/

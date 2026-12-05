@@ -1,0 +1,821 @@
+// js/studio.js — 스튜디오 기능 (xray.js 위에 덧씌움: 추적·진단·샌드박스·에러 점멸)
+// 전역 함수/변수를 공유합니다. index.html에서 map.js → xray.js → studio.js 순서로 불러와야 합니다.
+function closeStudioModal(id) {
+  const el = document.getElementById(id);
+  if (el) el.classList.remove("open");
+}
+
+function copyStudioText(txt, msg = "클립보드에 복사했습니다.") {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => showToast(msg)).catch(() => {});
+  }
+}
+
+/* ================== [NEW] API 심층분석 4탭 모달 ================== */
+let DEEP_TAB = "auth";
+let DEEP_CACHE = {};
+let AUTH_FILTER = "ALL";
+let CONTRACT_QUERY = "";
+
+function openDeepAnalysis(tab = "auth") {
+  document.getElementById("deepBg").classList.add("open");
+  loadDeepTab(tab, true);
+}
+
+async function loadDeepTab(tab, force = false) {
+  DEEP_TAB = tab;
+  document.querySelectorAll(".stab").forEach(b => b.classList.toggle("active", b.dataset.dtab === tab));
+  const body = document.getElementById("deepBody");
+
+  const apiMap = {
+    auth: "/api/auth_matrix",
+    contract: "/api/contracts",
+    db: "/api/db_overview",
+    outbound: "/api/outbound",
+  };
+  if (force || !DEEP_CACHE[tab]) {
+    body.innerHTML = `<div style="text-align:center;padding:40px;color:var(--muted);">분석 데이터를 불러오는 중...</div>`;
+    const res = await fetch(apiMap[tab]);
+    DEEP_CACHE[tab] = await res.json();
+  }
+  renderDeepTab();
+}
+
+function setAuthFilter(f) { AUTH_FILTER = f; renderDeepTab(); }
+function onContractFilter(v) { CONTRACT_QUERY = v.toLowerCase(); renderDeepTab(); }
+
+function renderDeepTab() {
+  const body = document.getElementById("deepBody");
+  const d = DEEP_CACHE[DEEP_TAB];
+  if (!d) return;
+
+  /* --- 탭 1: ① 인증·인가 매트릭스 --- */
+  if (DEEP_TAB === "auth") {
+    const s = d.summary;
+    const st = d.security_stack;
+    const rows = d.endpoints.filter(e => AUTH_FILTER === "ALL" || e.level === AUTH_FILTER);
+
+    body.innerHTML = `
+      <div class="score-hero">
+        <div>
+          <strong style="font-size:14.5px;color:#fff;"> 전체 API 접근제어(AuthN / AuthZ) 현황</strong>
+          <div style="font-size:12px;color:var(--muted);margin-top:4px;">
+            전체 <b>${s.total}</b> · 공개 <b>${s.public}</b> · 로그인필수(401) <b style="color:#ffe57f;">${s.auth_required}</b> · 권한/소유자(403) <b style="color:#f5b3ff;">${s.rbac_or_owner}</b>
+          </div>
+          <div style="margin-top:7px;display:flex;gap:5px;flex-wrap:wrap;">
+            ${st.schemes.map(x => `<span class="mini-chip" style="border-color:var(--cyan);color:#8beeff;"> ${esc(x.scheme)}</span>`).join("")}
+            ${st.token_libs.map(x => `<span class="mini-chip" style="border-color:var(--purple);color:#f5b3ff;"> ${esc(x)}</span>`).join("")}
+            ${st.hashing.map(x => `<span class="mini-chip" style="border-color:var(--green);color:#8dffbe;"> ${esc(x)}</span>`).join("")}
+            ${d.login_endpoints.map(le => `<button class="btn btn-sandbox" style="padding:2px 8px;font-size:11px;" onclick="closeStudioModal('deepBg'); openSandbox('${esc(le.id)}');"> 로그인 토큰 발급 (${esc(le.full_path)})</button>`).join("")}
+          </div>
+        </div>
+        <div class="seg-toggle">
+          <button class="seg-btn ${AUTH_FILTER==='ALL'?'active':''}" onclick="setAuthFilter('ALL')">전체 (${s.total})</button>
+          <button class="seg-btn ${AUTH_FILTER==='PUBLIC'?'active':''}" onclick="setAuthFilter('PUBLIC')"> 공개 (${s.public})</button>
+          <button class="seg-btn ${AUTH_FILTER==='AUTH_REQUIRED'?'active':''}" onclick="setAuthFilter('AUTH_REQUIRED')"> 401 (${s.auth_required})</button>
+          <button class="seg-btn ${AUTH_FILTER==='RBAC_OR_OWNER'?'active':''}" onclick="setAuthFilter('RBAC_OR_OWNER')"> 403 (${s.rbac_or_owner})</button>
+        </div>
+      </div>
+
+      ${d.warnings.length ? `
+        <div class="sec-box" style="border-color:rgba(255,145,0,0.5);">
+          <div class="sec-title"><span style="color:#ffd180;"> 공개 쓰기(POST/PUT/PATCH/DELETE) API 점검 (${d.warnings.length}건)</span></div>
+          ${d.warnings.map(w => `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;padding:4px 0;border-bottom:1px solid #1e2a3c;">
+              <span>• ${esc(w.message)}</span>
+              <span class="line-jump mono" onclick="closeStudioModal('deepBg'); jumpCode('${esc(w.file)}', ${w.line});">${esc(w.file)}:${w.line}</span>
+            </div>
+          `).join("")}
+        </div>` : ""}
+
+      <div class="sec-box">
+        <table class="mini-table">
+          <thead><tr><th>API</th><th>접근 등급</th><th>감지된 근거 (Depends / 401·403 / 소유자 검사)</th><th>동작</th></tr></thead>
+          <tbody>
+            ${rows.map(ep => `
+              <tr>
+                <td class="mono" style="white-space:nowrap;"><b style="color:var(--cyan);">${esc(ep.method)}</b> ${esc(ep.full_path)}</td>
+                <td style="white-space:nowrap;"><span class="sev-pill auth-${esc(ep.level)}">${esc(ep.level_label)}</span></td>
+                <td style="font-size:11.5px;color:#cbd5e1;">${esc(ep.reasons.join(" · "))}</td>
+                <td style="white-space:nowrap;">
+                  <button class="btn" style="padding:2px 6px;font-size:11px;" onclick="closeStudioModal('deepBg'); jumpCode('${esc(ep.file)}', ${ep.line});">코드</button>
+                  <button class="btn btn-sandbox" style="padding:2px 6px;font-size:11px;" onclick="closeStudioModal('deepBg'); openSandbox('${esc(ep.id)}');">테스트</button>
+                </td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+    return;
+  }
+
+  /* --- 탭 2: ② 미들웨어·전역 예외 + ③ API 계약서 --- */
+  if (DEEP_TAB === "contract") {
+    const p = d.pipeline;
+    const contracts = d.contracts.filter(c => !CONTRACT_QUERY || `${c.method} ${c.full_path} ${c.func_name} ${c.summary}`.toLowerCase().includes(CONTRACT_QUERY));
+
+    body.innerHTML = `
+      <div class="sec-title"><span> 전체 HTTP 요청/응답 파이프라인 관문</span><span>미들웨어 ${p.middlewares.length} · 전역 예외처리기 ${p.exception_handlers.length} · 정적 마운트 ${p.static_mounts.length}</span></div>
+      <div class="pipe-row">
+        ${p.stages.map(st => `
+          <div class="pipe-box">
+            <div style="font-size:12.5px;font-weight:800;color:#fff;margin-bottom:4px;">${st.order}. ${esc(st.name)}</div>
+            <div style="font-size:11px;color:var(--muted);line-height:1.45;">${esc(st.desc)}</div>
+            ${st.items.length ? `<div style="margin-top:6px;">${st.items.map(it => `<div class="line-jump mono" style="display:block;margin-top:4px;" onclick="closeStudioModal('deepBg'); jumpCode('${esc(it.file)}', ${it.line});">${esc(it.name || it.exception)} <small style="color:var(--muted);">(${esc(it.file)}:${it.line})</small></div>`).join("")}</div>` : ""}
+          </div>
+        `).join("")}
+      </div>
+
+      ${(p.lifespans.length || p.static_mounts.length) ? `
+        <div class="sec-box" style="display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;">
+          ${p.lifespans.map(l => `<span> <b>Lifespan:</b> <span class="mono" style="color:var(--cyan);">${esc(l.name)}</span> (${esc(l.file)}:${l.line})</span>`).join("")}
+          ${p.static_mounts.map(m => `<span> <b>정적 마운트:</b> <span class="mono" style="color:#69f0ae;">${esc(m.path)}</span> → ${esc(m.target)}</span>`).join("")}
+        </div>` : ""}
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:10px 0;">
+        <strong style="font-size:13.5px;color:#fff;"> API 계약서 목록 (${contracts.length}/${d.contracts.length})</strong>
+        <input class="sb-input" style="max-width:260px;" placeholder="경로·메서드·함수명 검색..." value="${esc(CONTRACT_QUERY)}" oninput="onContractFilter(this.value)" />
+      </div>
+
+      ${contracts.map(c => {
+        const paramTags = [];
+        ["path","query","body","header","cookie","form","file"].forEach(k => {
+          c.inputs[k].forEach(it => paramTags.push(`<span class="mini-chip mono"><b style="color:var(--cyan);">${k.toUpperCase()}</b> ${esc(it.name)}: ${esc(it.type)}</span>`));
+        });
+        return `
+          <div class="finding-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                <strong class="mono" style="color:var(--cyan);font-size:13px;">${esc(c.method)} ${esc(c.full_path)}</strong>
+                <span class="mini-chip">${esc(c.content_type)}</span>
+                <span class="mini-chip" style="color:#8dffbe;">응답: ${esc(c.response_model)} (${esc(c.response_kind)})</span>
+              </div>
+              <div style="display:flex;gap:5px;">
+                <button class="btn btn-sandbox" style="padding:2px 7px;font-size:11px;" onclick="closeStudioModal('deepBg'); openSandbox('${esc(c.id)}');"> 테스트</button>
+                <button class="btn" style="padding:2px 7px;font-size:11px;" onclick="closeStudioModal('deepBg'); jumpCode('${esc(c.file)}', ${c.line});">${esc(c.file)}:${c.line}</button>
+              </div>
+            </div>
+            <div style="font-size:11.5px;color:#cbd5e1;margin-bottom:6px;">${esc(c.summary)}</div>
+            <div style="margin-bottom:6px;">
+              ${c.status_codes.map(sc => `<span class="code-pill ${sc.kind==='success'?'cp-ok':(sc.kind==='validation'?'cp-val':'cp-err')}" title="${esc(sc.desc)}">${sc.code ? sc.code : 'EXC'} ${esc(sc.desc.slice(0,32))}</span>`).join("")}
+            </div>
+            ${paramTags.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;">${paramTags.join("")}</div>` : `<div style="font-size:11px;color:var(--muted);">입력 파라미터 없음</div>`}
+          </div>
+        `;
+      }).join("")}
+    `;
+    return;
+  }
+
+  /* --- 탭 3: ④ 실시간 SQLite DB & 로그 SQL --- */
+  if (DEEP_TAB === "db") {
+    const dbs = d.databases || [];
+    const sqls = d.log_sqls || [];
+    body.innerHTML = `
+      <div class="sec-box" style="border-color:rgba(0,229,255,0.4);">
+        <div style="font-size:12px;color:#d8f8ff;"> <b>실시간 행 변화 Diff 안내:</b> 상단의 <b> API테스트</b>에서 POST/PUT/PATCH/DELETE 요청을 실행하면, 실행 전·후 SQLite 테이블에서 <b>추가·수정·삭제된 실제 행</b>을 자동으로 비교해 보여줍니다. (비밀번호·토큰 컬럼 자동 마스킹)</div>
+      </div>
+
+      ${dbs.length ? dbs.map(db => `
+        <div class="sec-box">
+          <div class="sec-title">
+            <span style="color:#69f0ae;"> ${esc(db.path)} (${db.size_kb} KB)</span>
+            <span class="mono" style="color:var(--cyan);">Alembic 현재 버전: ${esc(db.alembic_version || "없음")}</span>
+          </div>
+          ${db.error ? `<div style="color:var(--red);font-size:12px;"> ${esc(db.error)}</div>` : ""}
+          ${db.tables.map(t => `
+            <details style="margin-bottom:8px;background:#0b1019;border:1px solid #1e2c40;border-radius:8px;padding:8px 10px;" ${t.count > 0 ? "open" : ""}>
+              <summary style="cursor:pointer;font-weight:800;font-size:12.5px;color:#fff;">
+                <span class="mono" style="color:#69f0ae;">${esc(t.name)}</span>
+                <span class="mini-chip" style="margin-left:6px;">${t.count}행</span>
+                <span style="font-size:11px;color:var(--muted);margin-left:6px;">컬럼: ${t.columns.map(c => c.name).join(", ")}</span>
+              </summary>
+              ${t.rows.length ? `
+                <div style="overflow-x:auto;margin-top:8px;">
+                  <table class="mini-table mono" style="font-size:11px;">
+                    <thead><tr>${t.columns.map(c => `<th>${esc(c.name)}</th>`).join("")}</tr></thead>
+                    <tbody>
+                      ${t.rows.map(r => `<tr>${t.columns.map(c => `<td>${esc(r[c.name] === null ? "NULL" : r[c.name])}</td>`).join("")}</tr>`).join("")}
+                    </tbody>
+                  </table>
+                </div>` : `<div style="font-size:11.5px;color:var(--muted);margin-top:6px;">아직 저장된 행이 없습니다.</div>`}
+            </details>
+          `).join("")}
+        </div>
+      `).join("") : `<div class="sec-box" style="color:var(--muted);text-align:center;padding:24px;">로컬 SQLite(.db/.sqlite3) 파일이 감지되지 않았습니다. PostgreSQL/MySQL을 사용 중이라면 SQLAlchemy <code>echo=True</code> 로그를 <code>logs/</code>에 남기면 아래에 실제 SQL이 표시됩니다.</div>`}
+
+      <div class="sec-box">
+        <div class="sec-title"><span> logs/ 폴더 최근 실행 SQL (${sqls.length}건)</span></div>
+        ${sqls.length ? sqls.map(s => `
+          <div style="display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px solid #1b2638;font-size:11.5px;">
+            <span class="sql-badge ${esc(s.op)}">${esc(s.op)}</span>
+            <span class="mono" style="color:#d8e8ff;word-break:break-all;">${esc(s.sql)}</span>
+          </div>
+        `).join("") : `<div style="font-size:11.5px;color:var(--muted);">logs/ 폴더에서 감지된 SQL 쿼리 로그가 아직 없습니다.</div>`}
+      </div>
+    `;
+    return;
+  }
+
+  /* --- 탭 4: ⑤ 외부 통신 · 파일 업로드 · pytest 테스트 커버리지 --- */
+  if (DEEP_TAB === "outbound") {
+    const cov = d.coverage;
+    body.innerHTML = `
+      <div class="score-hero">
+        <div style="flex:1;min-width:260px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:14.5px;color:#fff;"> pytest API 테스트 커버리지</strong>
+            <strong class="mono" style="font-size:15px;color:${cov.percent>=70?'#69f0ae':'#ffd180'};">${cov.covered_endpoints} / ${cov.total_endpoints} (${cov.percent}%)</strong>
+          </div>
+          <div class="cov-bar-bg"><div class="cov-bar-fill" style="width:${cov.percent}%;"></div></div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:6px;">
+            테스트 파일: ${cov.test_files.length ? cov.test_files.join(", ") : "없음 (tests/test_api.py에 TestClient 테스트를 추가하면 자동 집계됩니다)"}
+          </div>
+        </div>
+      </div>
+
+      <div class="sb-grid">
+        <div class="sec-box">
+          <div class="sec-title"><span> 파일 업로드 핸들러 (${d.upload_handlers.length}) & 로컬 저장소</span></div>
+          ${d.upload_dirs.map(u => `
+            <div style="padding:7px 9px;background:#0b111a;border:1px solid #22324a;border-radius:8px;margin-bottom:8px;font-size:11.5px;">
+              <b class="mono" style="color:#69f0ae;">${esc(u.dir)}/</b> · 파일 <b>${u.file_count}개</b> (${u.total_kb} KB)
+              <div style="color:var(--muted);margin-top:3px;">하위폴더: ${esc(u.subdirs.join(", ") || "-")} · 확장자: ${esc(JSON.stringify(u.extensions))}</div>
+            </div>
+          `).join("")}
+          ${d.upload_handlers.length ? d.upload_handlers.map(h => `
+            <div style="padding:7px 9px;background:#0e1521;border:1px solid #24344c;border-radius:8px;margin-bottom:7px;font-size:11.5px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong class="mono" style="color:var(--cyan);">${esc(h.func)}()</strong>
+                <span class="line-jump mono" onclick="closeStudioModal('deepBg'); jumpCode('${esc(h.file)}', ${h.line});">${esc(h.file)}:${h.line}</span>
+              </div>
+              <div style="margin-top:4px;">${h.protections.map(p => `<span class="code-pill cp-ok"> ${esc(p)}</span>`).join("") || '<span class="code-pill cp-err">검증 로직 미감지</span>'}</div>
+              ${h.missing_warning ? `<div style="color:#ffd180;margin-top:4px;"> ${esc(h.missing_warning)}</div>` : ""}
+            </div>
+          `).join("") : `<div style="font-size:11.5px;color:var(--muted);">감지된 UploadFile 핸들러 없음</div>`}
+        </div>
+
+        <div class="sec-box">
+          <div class="sec-title"><span> 외부 HTTP 호출 (${d.outbound_calls.length}) & 백그라운드 작업 (${d.background_tasks.length})</span></div>
+          ${d.background_tasks.map(b => `
+            <div style="padding:7px 9px;background:#0e1521;border:1px solid rgba(224,64,251,0.4);border-radius:8px;margin-bottom:7px;font-size:11.5px;">
+              <div style="display:flex;justify-content:space-between;">
+                <strong style="color:#f5b3ff;"> ${esc(b.kind)}: <span class="mono">${esc(b.task)}</span></strong>
+                <span class="line-jump mono" onclick="closeStudioModal('deepBg'); jumpCode('${esc(b.file)}', ${b.line});">${esc(b.file)}:${b.line}</span>
+              </div>
+              <div class="mono" style="color:var(--muted);margin-top:3px;font-size:11px;">${esc(b.snippet)}</div>
+            </div>
+          `).join("")}
+          ${d.outbound_calls.map(o => `
+            <div style="padding:7px 9px;background:#0e1521;border:1px solid rgba(0,229,255,0.4);border-radius:8px;margin-bottom:7px;font-size:11.5px;">
+              <div style="display:flex;justify-content:space-between;">
+                <strong class="mono" style="color:var(--cyan);">${esc(o.lib)}.${esc(o.method)}</strong>
+                <span class="line-jump mono" onclick="closeStudioModal('deepBg'); jumpCode('${esc(o.file)}', ${o.line});">${esc(o.file)}:${o.line}</span>
+              </div>
+              <div class="mono" style="color:#cbd5e1;margin-top:3px;font-size:11px;">대상: ${esc(o.target || o.snippet)}</div>
+            </div>
+          `).join("")}
+          ${(!d.outbound_calls.length && !d.background_tasks.length) ? `<div style="font-size:11.5px;color:var(--muted);">외부 HTTP 호출이나 백그라운드 작업이 아직 없습니다.</div>` : ""}
+        </div>
+      </div>
+
+      <div class="sec-box">
+        <div class="sec-title"><span> 엔드포인트별 테스트 보호 현황</span><span>미작성 ${cov.untested_endpoints}개</span></div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          ${cov.items.map(it => `
+            <span class="code-pill ${it.covered ? 'cp-ok' : 'cp-err'} mono" style="cursor:pointer;"
+                  onclick="closeStudioModal('deepBg'); jumpCode('${esc(it.file)}', ${it.line});">
+              ${it.covered ? '' : '⬜'} ${esc(it.method)} ${esc(it.full_path)}
+            </span>
+          `).join("")}
+        </div>
+      </div>
+    `;
+  }
+}
+
+/* ================== API 추적 집중 모드 (Trace-Scoped View) ================== */
+let STUDIO_TRACE_DETAIL = null;
+let TRACE_FOCUS_STEP_IDX = null;
+let KEEP_TRACE_SCOPE = false;
+
+const _stOrigStartTrace = startTraceById;
+startTraceById = async function(epId) {
+  const ep = DATA && DATA.endpoints ? DATA.endpoints.find(e => e.id === epId) : null;
+  if (!ep) return;
+  if (MODE === "erd") setMode("lane");
+
+  ACTIVE_TRACE = ep;
+  document.getElementById("apiSelect").value = ep.id;
+
+  try {
+    const res = await fetch("/api/trace_detail?id=" + encodeURIComponent(epId));
+    const detail = await res.json();
+    if (!detail.error && detail.steps && detail.steps.length) {
+      STUDIO_TRACE_DETAIL = detail;
+      ACTIVE_TRACE = {
+        ...ep,
+        summary_ko: detail.endpoint.action_label,
+        trace: detail.steps.map(st => ({
+          stage: st.stage, title: st.title, file: st.file,
+          detail: st.focused_items.map(it => it.name).join(", ") || st.baton.do,
+          color: st.color, line: (st.focused_items[0] && st.focused_items[0].line) || 1,
+        })),
+      };
+    } else STUDIO_TRACE_DETAIL = null;
+  } catch { STUDIO_TRACE_DETAIL = null; }
+
+  TRACE_FOCUS_STEP_IDX = null;
+  renderTraceDock();
+  playTraceAnimation();
+};
+
+const _stOrigRenderTraceDock = renderTraceDock;
+renderTraceDock = function() {
+  const dock = document.getElementById("traceDock");
+  if (!ACTIVE_TRACE) { dock.classList.remove("open"); return; }
+  if (!STUDIO_TRACE_DETAIL) { _stOrigRenderTraceDock(); return; }
+
+  dock.classList.add("open");
+  const epInfo = STUDIO_TRACE_DETAIL.endpoint;
+  document.getElementById("traceTitle").textContent = ` [${epInfo.method}] ${epInfo.full_path}`;
+  document.getElementById("traceDesc").innerHTML = `${esc(epInfo.action_label)} <button class="btn btn-sandbox" style="padding:2px 8px;font-size:11px;margin-left:6px;" onclick="openSandbox('${esc(epInfo.id)}')"> 이 API 실행</button>`;
+
+  const nums = ["①","②","③","④","⑤","⑥","⑦","⑧"];
+  document.getElementById("traceSteps").innerHTML = STUDIO_TRACE_DETAIL.steps.map((st, idx) => {
+    const syms = st.focused_items.map(it => it.name).slice(0, 3).join(", ");
+    const isAct = (TRACE_STEP_IDX === idx) || (TRACE_FOCUS_STEP_IDX === idx);
+    return `
+      ${idx > 0 ? '<span class="trace-arrow"></span>' : ''}
+      <div class="trace-pill ${isAct ? 'active' : ''}" onclick="focusTraceStep(${idx})">
+        <div style="font-size:11.5px;font-weight:800;color:${esc(st.color)};">${nums[idx] || (idx+1)} ${esc(st.title)}</div>
+        <div class="mono" style="font-size:11px;color:#e2e8f0;">${esc(st.file)}</div>
+        <div class="mono" style="font-size:10.5px;color:#8beeff;max-width:195px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"> ${esc(syms || st.baton.do)}</div>
+      </div>
+    `;
+  }).join("");
+};
+
+const _stOrigFocusTraceStep = focusTraceStep;
+focusTraceStep = function(idx) {
+  if (!STUDIO_TRACE_DETAIL || !STUDIO_TRACE_DETAIL.steps[idx]) { _stOrigFocusTraceStep(idx); return; }
+  if (TRACE_TIMER) { clearInterval(TRACE_TIMER); TRACE_TIMER = null; }
+  TRACE_STEP_IDX = idx;
+  TRACE_FOCUS_STEP_IDX = idx;
+  DRAWER_TAB = "info";
+  document.getElementById("dtabInfo").classList.add("active");
+  document.getElementById("dtabCode").classList.remove("active");
+  document.getElementById("dtabPrinciple").classList.remove("active");
+  const st = STUDIO_TRACE_DETAIL.steps[idx];
+  renderTraceDock();
+  KEEP_TRACE_SCOPE = true;
+  selectFile(st.file, (st.focused_items[0] && st.focused_items[0].line) || 0);
+  KEEP_TRACE_SCOPE = false;
+  applyHighlightState();
+};
+
+const _stOrigClearTrace = clearTrace;
+clearTrace = function() { STUDIO_TRACE_DETAIL = null; TRACE_FOCUS_STEP_IDX = null; _stOrigClearTrace(); if (SELECTED_FILE) renderDrawer(); };
+
+const _stOrigSelectFile = selectFile;
+selectFile = function(filePath, focusLine = 0) { if (!KEEP_TRACE_SCOPE) TRACE_FOCUS_STEP_IDX = null; _stOrigSelectFile(filePath, focusLine); };
+
+const _stOrigRenderDrawer = renderDrawer;
+renderDrawer = async function(focusLine = 0) {
+  if (STUDIO_TRACE_DETAIL && TRACE_FOCUS_STEP_IDX !== null && DRAWER_TAB === "info") { renderTraceScopedDrawer(); return; }
+  await _stOrigRenderDrawer(focusLine);
+  if (STUDIO_TRACE_DETAIL && DRAWER_TAB === "info" && SELECTED_FILE) {
+    const matchIdx = STUDIO_TRACE_DETAIL.steps.findIndex(s => s.file === SELECTED_FILE);
+    if (matchIdx !== -1) {
+      const body = document.getElementById("drawerBody");
+      const btnBar = document.createElement("div");
+      btnBar.style.cssText = "margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:8px;background:rgba(0,229,255,0.1);border:1px solid rgba(0,229,255,0.4);";
+      btnBar.innerHTML = `<span style="font-size:11.5px;color:#9cf8ff;">전체 파일 보기 중</span><button class="btn btn-neon" style="padding:3px 8px;font-size:11px;" onclick="focusTraceStep(${matchIdx})"> 추적 집중 모드로 복귀</button>`;
+      body.insertBefore(btnBar, body.firstChild);
+    }
+  }
+};
+
+function exitTraceScopeToFullFile() { TRACE_FOCUS_STEP_IDX = null; renderDrawer(); }
+function jumpToTraceFile(targetFile, fallbackLine = 0) {
+  if (STUDIO_TRACE_DETAIL) {
+    const idx = STUDIO_TRACE_DETAIL.steps.findIndex(s => s.file === targetFile);
+    if (idx !== -1) { focusTraceStep(idx); return; }
+  }
+  jumpCode(targetFile, fallbackLine);
+}
+
+function renderTraceScopedDrawer() {
+  const st = STUDIO_TRACE_DETAIL.steps[TRACE_FOCUS_STEP_IDX];
+  const ep = STUDIO_TRACE_DETAIL.endpoint;
+  if (!st) return;
+
+  const f = DATA.files.find(x => x.path === st.file);
+  document.getElementById("dPath").textContent = st.file;
+  const metaEl = document.getElementById("dMeta");
+  const bits = [f ? `${f.dir === "." ? "/" : f.dir} · ${f.lines}줄` : "추적 집중", `단계 ${st.step_no} · ${stripEmoji(st.title)}`];
+  if (metaEl) metaEl.textContent = bits.join(" · ");
+  document.getElementById("dRoleDesc").textContent = `[${ep.method}] ${ep.full_path} 실행 중 이 파일에서 실제로 관여하는 코드만 발췌했습니다.`;
+
+  const prevBtn = TRACE_FOCUS_STEP_IDX > 0 ? `<button class="btn" style="padding:3px 8px;font-size:11px;" onclick="focusTraceStep(${TRACE_FOCUS_STEP_IDX - 1})">◀ 이전 단계</button>` : "";
+  const nextBtn = TRACE_FOCUS_STEP_IDX < STUDIO_TRACE_DETAIL.steps.length - 1 ? `<button class="btn btn-neon" style="padding:3px 8px;font-size:11px;" onclick="focusTraceStep(${TRACE_FOCUS_STEP_IDX + 1})">다음 단계 ▶</button>` : "";
+
+  let html = `
+    <div class="xray-quick-bar" style="display:none;"></div>
+    <div class="trace-scope-banner">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+        <strong style="font-size:12.5px;color:#fff;"> [${esc(ep.method)}] ${esc(ep.full_path)} — 단계 ${st.step_no}/${STUDIO_TRACE_DETAIL.steps.length}</strong>
+        <button class="btn" style="padding:3px 8px;font-size:11px;" onclick="exitTraceScopeToFullFile()"> 이 파일 전체 보기</button>
+      </div>
+      <div class="baton-grid">
+        <div class="baton-row b-in"><span class="baton-lbl"> 입력</span><span>${esc(st.baton.in)}</span></div>
+        <div class="baton-row b-do"><span class="baton-lbl"> 처리</span><span>${esc(st.baton.do)}</span></div>
+        <div class="baton-row b-out"><span class="baton-lbl"> 전달</span><span>${esc(st.baton.out)}</span></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:9px;gap:6px;">
+        <div style="display:flex;gap:5px;">${prevBtn}${nextBtn}</div>
+        <button class="btn btn-sandbox" style="padding:3px 8px;font-size:11px;" onclick="openSandbox('${esc(ep.id)}')"> 이 API 테스트</button>
+      </div>
+    </div>
+    <div class="sec-box">
+      <div class="sec-title"><span> 이 API가 실제로 사용하는 코드 (${st.focused_items.length}개)</span><span style="color:var(--muted);">무관 코드 숨김</span></div>
+      ${st.focused_items.map(it => {
+        const canXray = (it.kind === "endpoint" || it.kind === "helper" || it.kind === "function");
+        return `
+          <div class="focus-sym-card">
+            <div class="focus-sym-head">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong class="mono" style="color:${esc(st.color)};font-size:13px;">${esc(it.name)}</strong>
+                <span class="mini-chip">${esc(it.role_tag)}</span>
+              </div>
+              <div style="display:flex;gap:4px;">
+                ${canXray ? `<button class="btn btn-xray" style="padding:2px 7px;font-size:11px;" onclick="openXray('${esc(st.file)}', '${esc(it.name)}', ${it.line})"> 해부</button>` : ""}
+                <button class="btn" style="padding:2px 7px;font-size:11px;" onclick="jumpCode('${esc(st.file)}', ${it.line})">L${it.line}</button>
+              </div>
+            </div>
+            <div style="font-size:11.5px;color:#cbd5e1;">${esc(it.summary)}</div>
+            <pre class="focus-code mono">${esc(it.code)}</pre>
+          </div>`;
+      }).join("")}
+    </div>
+  `;
+  if (st.external_calls && st.external_calls.length) {
+    html += `<div class="sec-box"><div class="sec-title"><span> 참고하는 다른 파일 부품</span></div><div>
+      ${st.external_calls.map(ex => `<span class="link-pill mono" onclick="jumpToTraceFile('${esc(ex.file)}', ${ex.line})"><b>${esc(ex.symbol)}</b> <small style="color:var(--cyan);">(${esc(ex.file)} · ${esc(ex.role_tag)})</small></span>`).join("")}
+    </div></div>`;
+  }
+  if ((st.returns && st.returns.length) || (st.raises && st.raises.length)) {
+    html += `<div class="sec-box"><div class="sec-title"><span> 반환값 & 예외 중단</span></div>
+      ${st.returns.length ? `<div style="font-size:12px;color:#8dffbe;margin-bottom:5px;"><b> 정상 반환:</b> <span class="mono">${esc(st.returns.join(" / "))}</span></div>` : ""}
+      ${st.raises.length ? `<div style="font-size:12px;color:#ff9b9b;"><b> 실패 중단:</b> <span class="mono">${esc(st.raises.join(" / "))}</span></div>` : ""}
+    </div>`;
+  }
+  document.getElementById("drawerBody").innerHTML = html;
+}
+
+/* ================== 보안·설계·N+1 진단 모달 ================== */
+let AUDIT_DATA = null;
+let AUDIT_FILTER = "ALL";
+function openAudit() { document.getElementById("auditBg").classList.add("open"); loadAudit(); }
+async function loadAudit() {
+  document.getElementById("auditBody").innerHTML = `<div style="text-align:center;padding:36px;color:var(--muted);"> 정밀 진단 중...</div>`;
+  const res = await fetch("/api/audit");
+  AUDIT_DATA = await res.json();
+  renderAudit();
+}
+function setAuditFilter(cat) { AUDIT_FILTER = cat; renderAudit(); }
+function renderAudit() {
+  if (!AUDIT_DATA) return;
+  const d = AUDIT_DATA;
+  const scoreColor = d.score >= 85 ? "#00E676" : (d.score >= 60 ? "#FFD600" : "#FF5252");
+  const filtered = d.findings.filter(f => AUDIT_FILTER === "ALL" || f.category === AUDIT_FILTER);
+  document.getElementById("auditBody").innerHTML = `
+    <div class="score-hero">
+      <div style="display:flex;align-items:center;gap:14px;">
+        <div class="score-circle" style="border-color:${scoreColor};color:${scoreColor};">
+          <span style="font-size:20px;line-height:1;">${d.score}</span><span style="font-size:11px;">${esc(d.grade)}등급</span>
+        </div>
+        <div>
+          <strong style="font-size:15px;color:#fff;">백엔드 보안 · 설계 · DB 건강 점수</strong>
+          <div style="font-size:12px;color:var(--muted);margin-top:4px;">
+            CRITICAL <b style="color:#ff8a80;">${d.by_severity.CRITICAL}</b> · HIGH <b style="color:#ffd180;">${d.by_severity.HIGH}</b> · MEDIUM <b style="color:#fff176;">${d.by_severity.MEDIUM}</b> · LOW <b style="color:#8beeff;">${d.by_severity.LOW}</b>
+          </div>
+        </div>
+      </div>
+      <div class="seg-toggle">
+        <button class="seg-btn ${AUDIT_FILTER==='ALL'?'active':''}" onclick="setAuditFilter('ALL')">전체 (${d.total})</button>
+        <button class="seg-btn ${AUDIT_FILTER==='SECURITY'?'active':''}" onclick="setAuditFilter('SECURITY')"> 보안 (${d.by_category.SECURITY})</button>
+        <button class="seg-btn ${AUDIT_FILTER==='DESIGN'?'active':''}" onclick="setAuditFilter('DESIGN')"> 설계 (${d.by_category.DESIGN})</button>
+        <button class="seg-btn ${AUDIT_FILTER==='PERF_DB'?'active':''}" onclick="setAuditFilter('PERF_DB')"> DB·N+1 (${d.by_category.PERF_DB})</button>
+      </div>
+    </div>
+    ${filtered.length ? filtered.map(it => `
+      <div class="finding-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+            <span class="sev-pill sev-${esc(it.severity)}">${esc(it.severity)}</span>
+            <span class="mono" style="font-size:11px;color:var(--muted);">${esc(it.id)}</span>
+            <strong style="font-size:13px;color:#fff;">${esc(it.title)}</strong>
+          </div>
+          <span class="line-jump mono" onclick="closeStudioModal('auditBg'); ${it.file.endsWith('.py') ? `jumpCode('${esc(it.file)}', ${it.line})` : `onTreeFileClick('${esc(it.file)}', false)`};">${esc(it.file)}:${it.line} →</span>
+        </div>
+        <pre class="mini-pre mono" style="margin-bottom:7px;">${esc(it.snippet)}</pre>
+        <div style="font-size:12px;color:#fecaca;margin-bottom:4px;"> <b>위험/원인:</b> ${esc(it.risk)}</div>
+        <div style="font-size:12px;color:#bbf7d0;"> <b>해결 방법:</b> ${esc(it.fix)}</div>
+      </div>
+    `).join("") : `<div style="text-align:center;padding:40px;color:var(--green);font-weight:700;"> 감지된 위험 항목이 없습니다!</div>`}
+  `;
+}
+
+/* ================== 내장 API 샌드박스 (JWT 자동 주입 + SQLite DB Diff) ================== */
+let SB_SPEC = null;
+
+function getSavedJwt() { try { return sessionStorage.getItem("codemap_jwt_token") || ""; } catch { return ""; } }
+function saveJwt(tok) { try { if (tok) sessionStorage.setItem("codemap_jwt_token", tok); else sessionStorage.removeItem("codemap_jwt_token"); } catch {} }
+
+function openSandbox(epId = "") {
+  document.getElementById("sandboxBg").classList.add("open");
+  const sel = document.getElementById("sbEpSelect");
+  if (DATA && DATA.endpoints) {
+    sel.innerHTML = DATA.endpoints.map(e => `<option value="${esc(e.id)}">[${esc(e.method)}] ${esc(e.full_path)} (${esc(e.func_name)})</option>`).join("");
+    const targetId = epId || (ACTIVE_TRACE ? ACTIVE_TRACE.id : (DATA.endpoints[0] && DATA.endpoints[0].id));
+    if (targetId) { sel.value = targetId; loadSandboxSpec(targetId); }
+  }
+}
+
+async function loadSandboxSpec(epId) {
+  const body = document.getElementById("sandboxBody");
+  body.innerHTML = `<div style="text-align:center;padding:30px;color:var(--muted);">스펙과 샘플 데이터를 생성하는 중...</div>`;
+  const savedBase = localStorage.getItem("codemap_sb_base") || "http://127.0.0.1:8000";
+  const res = await fetch(`/api/sandbox/spec?id=${encodeURIComponent(epId)}&base_url=${encodeURIComponent(savedBase)}`);
+  SB_SPEC = await res.json();
+  if (SB_SPEC.error) { body.innerHTML = `<div style="color:var(--red);">${esc(SB_SPEC.error)}</div>`; return; }
+
+  const ep = SB_SPEC.endpoint;
+  const hasBody = ["POST", "PUT", "PATCH"].includes(ep.method);
+  const bodyJson = SB_SPEC.body_sample ? JSON.stringify(SB_SPEC.body_sample, null, 2) : "{}";
+  const savedTok = getSavedJwt();
+
+  body.innerHTML = `
+    ${savedTok ? `
+      <div class="jwt-bar">
+        <span> <b>로그인 JWT 토큰 자동 저장됨</b> (Authorization: Bearer 자동 주입 중)</span>
+        <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="saveJwt(''); loadSandboxSpec('${esc(ep.id)}');">토큰 비우기</button>
+      </div>` : ""}
+    <div class="sb-grid">
+      <div class="sec-box">
+        <div class="sec-title"><span> 요청 설정</span><span class="mono" style="color:var(--cyan);">${esc(ep.method)} ${esc(ep.full_path)}</span></div>
+        <label class="sb-label">로컬 FastAPI 서버 주소 (127.0.0.1 / localhost 전용)</label>
+        <input id="sbBaseUrl" class="sb-input mono" value="${esc(SB_SPEC.base_url)}" onchange="localStorage.setItem('codemap_sb_base', this.value)" />
+
+        ${SB_SPEC.path_params.length ? `
+          <label class="sb-label">경로 변수 (Path Params)</label>
+          ${SB_SPEC.path_params.map(pp => `<div style="display:flex;gap:6px;align-items:center;margin-bottom:5px;"><span class="mono" style="min-width:90px;font-size:12px;color:var(--cyan);">{${esc(pp.name)}}</span><input class="sb-input mono sb-path-param" data-name="${esc(pp.name)}" value="${esc(pp.sample)}" /></div>`).join("")}` : ""}
+
+        ${SB_SPEC.query_params.length ? `
+          <label class="sb-label">쿼리 파라미터 (Query Params)</label>
+          ${SB_SPEC.query_params.map(qp => `<div style="display:flex;gap:6px;align-items:center;margin-bottom:5px;"><span class="mono" style="min-width:90px;font-size:12px;color:var(--gold);">${esc(qp.name)}</span><input class="sb-input mono sb-query-param" data-name="${esc(qp.name)}" placeholder="${esc(qp.type)}${qp.optional ? ' (선택)' : ''}" value="${esc(qp.sample)}" /></div>`).join("")}` : ""}
+
+        <label class="sb-label">Authorization JWT 토큰 ${SB_SPEC.requires_auth_hint ? '<span style="color:#ffe57f;">(인증 필요 API)</span>' : '(선택)'}</label>
+        <input id="sbToken" class="sb-input mono" placeholder="/auth/token 로그인 실행 시 자동 채워집니다" value="${esc(savedTok)}" />
+
+        ${hasBody ? `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+            <label class="sb-label" style="margin:0;">요청 본문 ${SB_SPEC.body_schema ? `(${esc(SB_SPEC.body_schema)})` : ""}</label>
+            <select id="sbBodyMode" class="api-select" style="min-width:130px;padding:3px 7px;font-size:11px;">
+              <option value="json" ${SB_SPEC.body_mode==='json'?'selected':''}>application/json</option>
+              <option value="form" ${SB_SPEC.body_mode==='form'?'selected':''}>x-www-form-urlencoded (OAuth2)</option>
+            </select>
+          </div>
+          <textarea id="sbBodyJson" class="sb-textarea mono" style="margin-top:4px;">${esc(bodyJson)}</textarea>
+        ` : ""}
+
+        <div style="display:flex;gap:8px;margin-top:12px;">
+          <button class="btn btn-neon" style="flex:1;padding:9px;" onclick="runSandboxRequest()"> 요청 전송 (+ DB 변화 감지)</button>
+          <button class="btn" onclick="copyStudioText(document.getElementById('sbCurl').textContent, 'curl 명령어를 복사했습니다!')"> curl 복사</button>
+        </div>
+        <label class="sb-label" style="margin-top:12px;">터미널용 curl 명령어</label>
+        <pre id="sbCurl" class="mini-pre mono">${esc(SB_SPEC.curl)}</pre>
+      </div>
+
+      <div class="sec-box" id="sbResultBox">
+        <div class="sec-title"><span> 서버 응답 & 실제 DB 변화</span><span style="color:var(--muted);">대기 중</span></div>
+        <div style="padding:36px 14px;text-align:center;color:var(--muted);font-size:12.5px;line-height:1.6;">
+          요청을 전송하면 <b>HTTP 상태코드 · 응답 JSON</b>은 물론,<br/>
+          로그인 시 <b>JWT 토큰 자동 저장</b>과<br/>
+          <b>SQLite 실제 테이블 행 변화(INSERT/UPDATE/DELETE)</b>까지 함께 표시됩니다.
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderDbDiffHtml(diff) {
+  if (!diff || !diff.has_sqlite) return "";
+  if (!diff.has_changes) {
+    return `<div class="db-diff-box"><strong style="font-size:12px;color:var(--muted);"> 실제 SQLite DB 변화 없음 (조회 전용 또는 변경 미발생)</strong></div>`;
+  }
+  const s = diff.summary;
+  return `
+    <div class="db-diff-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+        <strong style="font-size:12.5px;color:#fff;"> 방금 요청으로 변한 실제 SQLite DB 행</strong>
+        <span class="mono" style="font-size:11px;">
+          <span style="color:#69f0ae;">+추가 ${s.inserted}</span> ·
+          <span style="color:#ffe57f;">~수정 ${s.updated}</span> ·
+          <span style="color:#ff8a80;">-삭제 ${s.deleted}</span>
+        </span>
+      </div>
+      ${diff.changes.map(ch => `
+        <div style="margin-top:6px;">
+          <div class="mono" style="font-size:11.5px;color:var(--cyan);font-weight:800;">TABLE ${esc(ch.table)} (${ch.before_count}행 ${ch.after_count}행)</div>
+          ${ch.inserted.map(r => `<div class="diff-row-add mono"><b>+ INSERT:</b> ${esc(JSON.stringify(r))}</div>`).join("")}
+          ${ch.updated.map(u => `<div class="diff-row-upd mono"><b>~ UPDATE (${esc(ch.pk)}=${esc(u.pk)}):</b> ${Object.entries(u.fields).map(([k,v]) => `${esc(k)}: ${esc(v.before)} → ${esc(v.after)}`).join(", ")}</div>`).join("")}
+          ${ch.deleted.map(r => `<div class="diff-row-del mono"><b>- DELETE:</b> ${esc(JSON.stringify(r))}</div>`).join("")}
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
+async function runSandboxRequest() {
+  if (!SB_SPEC) return;
+  const ep = SB_SPEC.endpoint;
+  const baseUrl = document.getElementById("sbBaseUrl").value.trim();
+  let resolvedPath = ep.full_path;
+  document.querySelectorAll(".sb-path-param").forEach(inp => {
+    resolvedPath = resolvedPath.replace(new RegExp(`\\{${inp.dataset.name}(?::[^}]+)?\\}`, "g"), encodeURIComponent(inp.value.trim()));
+  });
+  const query = {};
+  document.querySelectorAll(".sb-query-param").forEach(inp => { if (inp.value.trim() !== "") query[inp.dataset.name] = inp.value.trim(); });
+  const headers = {};
+  const tok = document.getElementById("sbToken").value.trim();
+  if (tok) headers["Authorization"] = tok.startsWith("Bearer ") ? tok : ("Bearer " + tok);
+
+  const bodyEl = document.getElementById("sbBodyJson");
+  const modeEl = document.getElementById("sbBodyMode");
+  const payload = {
+    method: ep.method, base_url: baseUrl, path: resolvedPath, query, headers,
+    body_mode: modeEl ? modeEl.value : "json",
+    body: bodyEl ? bodyEl.value : null,
+  };
+
+  const box = document.getElementById("sbResultBox");
+  box.innerHTML = `<div style="padding:30px;text-align:center;color:var(--cyan);"> ${esc(ep.method)} ${esc(resolvedPath)} 요청 전송 중...</div>`;
+
+  const res = await fetch("/api/sandbox/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const r = await res.json();
+  if (r.curl && document.getElementById("sbCurl")) document.getElementById("sbCurl").textContent = r.curl;
+
+  if (r.error) {
+    box.innerHTML = `<div class="sec-title"><span> 요청 실패</span><span class="status-badge st-5xx">연결 오류</span></div>
+      <div style="color:#ff9b9b;font-size:12.5px;margin-bottom:8px;"> ${esc(r.error)}</div>
+      ${r.diagnosis ? `<div style="color:#ffe57f;font-size:12px;"> ${esc(r.diagnosis)}</div>` : ""}`;
+    return;
+  }
+
+  let tokenNotice = "";
+  if (r.extracted_token) {
+    saveJwt(r.extracted_token);
+    document.getElementById("sbToken").value = r.extracted_token;
+    tokenNotice = `<div style="font-size:12px;color:#69f0ae;background:rgba(0,230,118,0.12);border:1px solid #00e676;padding:7px 9px;border-radius:7px;margin-bottom:9px;"> <b>access_token 자동 감지 & 저장 완료!</b> 이제 다른 보호 API를 열면 Bearer 토큰이 자동으로 채워집니다.</div>`;
+    showToast(" JWT 로그인 토큰을 자동 저장했습니다!");
+  }
+
+  const stCls = r.status_code < 300 ? "st-2xx" : (r.status_code < 500 ? "st-4xx" : "st-5xx");
+  box.innerHTML = `
+    <div class="sec-title"><span> 서버 응답 결과</span><span class="mono" style="color:var(--muted);">${r.elapsed_ms} ms</span></div>
+    ${tokenNotice}
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <span class="status-badge ${stCls}">${r.status_code} ${esc(r.status_text || "")}</span>
+      <span class="mono" style="font-size:11.5px;color:#cbd5e1;word-break:break-all;">${esc(r.url)}</span>
+    </div>
+    <div style="font-size:12px;color:#ffe57f;background:rgba(255,214,0,0.08);border-left:3px solid var(--gold);padding:7px 9px;border-radius:6px;margin-bottom:10px;"> ${esc(r.diagnosis)}</div>
+    <label class="sb-label">응답 본문 (${r.is_json ? "JSON" : "TEXT"})</label>
+    <pre class="mini-pre mono" style="max-height:260px;color:#e2e8f0;">${esc(r.response_body || "(빈 응답)")}</pre>
+    ${renderDbDiffHtml(r.db_diff)}
+  `;
+}
+
+/* ================== Alembic 타임라인 모달 ================== */
+function openAlembic() { document.getElementById("alembicBg").classList.add("open"); loadAlembic(); }
+async function loadAlembic() {
+  const body = document.getElementById("alembicBody");
+  body.innerHTML = `<div style="text-align:center;padding:34px;color:var(--muted);"> Alembic 이력 분석 중...</div>`;
+  const res = await fetch("/api/alembic");
+  const d = await res.json();
+  if (!d.initialized) {
+    body.innerHTML = `<div class="sec-box"><strong style="color:#fff;">Alembic 미초기화</strong><p style="font-size:12px;color:#cbd5e1;">${esc(d.guide)}</p></div>`;
+    return;
+  }
+  const drift = d.drift;
+  let html = `
+    <div class="score-hero"><div>
+      <strong style="font-size:14.5px;color:${drift.is_synced ? '#69f0ae' : '#ffd180'};">${drift.is_synced ? " 모델과 마이그레이션이 동기화되어 있습니다" : " 미반영 모델 변경(Drift)이 감지되었습니다"}</strong>
+      <div style="font-size:12px;color:var(--muted);margin-top:4px;">리비전 총 <b>${d.revisions.length}개</b> · Head: <span class="mono" style="color:var(--cyan);">${esc(d.heads.join(", ") || "없음")}</span></div>
+    </div></div>`;
+  if (!drift.is_synced) {
+    html += `<div class="sec-box" style="border-color:var(--orange);"><div class="sec-title"><span style="color:#ffd180;"> 미반영 모델 변경</span></div>
+      ${drift.unmigrated_tables.map(t => `<div style="font-size:12px;">• 새 테이블: <b class="mono">${esc(t.table)}</b> (${esc(t.file)}:${t.line})</div>`).join("")}
+      ${drift.unmigrated_columns.map(c => `<div style="font-size:12px;">• 새 컬럼: <b class="mono">${esc(c.table)}.${esc(c.column)}</b> (${esc(c.file)}:${c.line})</div>`).join("")}
+    </div>`;
+  }
+  html += `<div style="border-left:2px solid #22324a;padding-left:2px;">` + d.revisions.map(r => `
+    <div class="mig-item ${r.is_head ? 'head' : ''}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+        <div><span class="mini-chip">#${r.order}</span> <strong class="mono" style="color:#fff;">${esc(r.revision || r.name)}</strong> ${r.is_head ? '<span class="diff-badge diff-new">HEAD</span>' : ''} <span style="font-size:12px;color:#cbd5e1;margin-left:5px;">${esc(r.message)}</span></div>
+        <span class="line-jump mono" onclick="closeStudioModal('alembicBg'); jumpCode('${esc(r.file)}', 1);">${esc(r.name)} →</span>
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:5px;">부모: <span class="mono">${esc(r.down_revision || "ROOT")}</span> · ${esc(r.mtime)}</div>
+      ${r.operations.map(op => `<div style="font-size:12px;color:#d8e8ff;">• ${esc(op.summary)}</div>`).join("")}
+    </div>`).join("") + `</div>`;
+  body.innerHTML = html;
+}
+
+/* ================== 실시간 에러 점멸 ================== */
+let LIVE_ERR_STATE = { seq: 0, active_count: 0, active_files: {}, events: [] };
+let LAST_ERR_SEQ = 0;
+function openLiveErrors() { document.getElementById("liveErrBg").classList.add("open"); renderLiveErrorsModal(); }
+
+async function pollLiveErrors() {
+  try {
+    const res = await fetch("/api/live_errors");
+    const st = await res.json();
+    const isNew = st.seq > LAST_ERR_SEQ && LAST_ERR_SEQ > 0;
+    LIVE_ERR_STATE = st; LAST_ERR_SEQ = st.seq;
+    const btn = document.getElementById("btnLiveErr");
+    if (btn) {
+      btn.textContent = st.active_count > 0 ? `에러 ${st.active_count}` : "에러 0";
+      btn.classList.toggle("btn-err-alert", st.active_count > 0);
+      btn.classList.toggle("btn-err-idle", !(st.active_count > 0));
+    }
+    applyLiveErrorFlashing();
+    if (document.getElementById("liveErrBg").classList.contains("open")) renderLiveErrorsModal();
+    if (isNew && st.events.length) showToast(` 런타임 에러 감지: ${st.events[0].file || st.events[0].title}`);
+  } catch {}
+}
+
+function applyLiveErrorFlashing() {
+  const activeMap = LIVE_ERR_STATE.active_files || {};
+  document.querySelectorAll(".node-card").forEach(card => {
+    const fp = card.dataset.file;
+    const oldBadge = card.querySelector(".err-flash-badge");
+    if (oldBadge) oldBadge.remove();
+    const info = activeMap[fp];
+    if (info) {
+      card.classList.add("live-err-flash");
+      const b = document.createElement("div");
+      b.className = "err-flash-badge";
+      b.textContent = ` ${info.count}`;
+      card.appendChild(b);
+    } else card.classList.remove("live-err-flash");
+  });
+}
+
+async function clearLiveErrors() {
+  await fetch("/api/live_errors/clear", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ file: null }) });
+  await pollLiveErrors();
+  showToast("실시간 에러 점멸 상태를 해소했습니다.");
+}
+
+async function fireTestFlash() {
+  const targetFile = (DATA && DATA.endpoints && DATA.endpoints[0]) ? DATA.endpoints[0].file : "app/main.py";
+  await fetch("/api/live_errors", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ severity: "ERROR", category: "PYTHON", title: "[점멸 테스트] 시뮬레이션 오류", file: targetFile, line: 1, diagnosis: "지도 점멸 테스트입니다." }),
+  });
+  await pollLiveErrors();
+}
+
+function renderLiveErrorsModal() {
+  const st = LIVE_ERR_STATE;
+  const pipeCmd = "uvicorn app.main:app --reload 2>&1 | python devtools/live_errors.py --pipe";
+  document.getElementById("liveErrBody").innerHTML = `
+    <div class="sec-box" style="border-color:rgba(0,229,255,0.35);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+        <strong style="font-size:12.5px;color:#fff;"> 서버 실시간 점멸 연결 명령어</strong>
+        <button class="btn" style="padding:3px 8px;font-size:11px;" onclick="copyStudioText('${esc(pipeCmd)}')"> 복사</button>
+      </div>
+      <pre class="mini-pre mono">${esc(pipeCmd)}</pre>
+    </div>
+    ${st.events.length ? st.events.map(ev => `
+      <div class="finding-card" style="opacity:${ev.resolved ? 0.55 : 1};">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
+          <div><span class="sev-pill ${ev.resolved ? 'sev-LOW' : 'sev-CRITICAL'}">${ev.resolved ? '해소됨' : esc(ev.severity)}</span> <span class="mono" style="font-size:11px;color:var(--muted);">${esc(ev.time_label)}</span> <strong style="color:#fff;">${esc(ev.title)}</strong></div>
+          ${ev.file ? `<span class="line-jump mono" onclick="closeStudioModal('liveErrBg'); jumpCode('${esc(ev.file)}', ${ev.line || 1});">${esc(ev.file)}:${ev.line || 1} →</span>` : ""}
+        </div>
+        ${ev.diagnosis ? `<div style="font-size:12px;color:#ffe57f;"> ${esc(ev.diagnosis)}</div>` : ""}
+      </div>`).join("") : `<div style="text-align:center;padding:34px;color:var(--muted);">수신된 런타임 에러가 없습니다.</div>`}
+  `;
+}
+
+const _stOrigRenderAll = renderAll;
+renderAll = function() { _stOrigRenderAll(); applyLiveErrorFlashing(); };
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") ["deepBg", "auditBg", "sandboxBg", "alembicBg", "liveErrBg"].forEach(closeStudioModal);
+});
+
+pollLiveErrors();
+setInterval(pollLiveErrors, 2000);

@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>FastAPI 구조 분석기 — 동적 시각 코드 지도</title>
+<link rel="stylesheet" href="/static/css/map.css" />
+<!-- @tier xray --><link rel="stylesheet" href="/static/css/xray.css" /><!-- @end -->
+<!-- @tier studio --><link rel="stylesheet" href="/static/css/studio.css" /><!-- @end -->
+
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <!-- @tier xray --><button class="btn btn-ghost" id="btnTreeToggle" onclick="toggleTreeSidebar()" title="프로젝트 파일 트리 열기/닫기 (Cmd+B)">트리</button><!-- @end -->
+    <span class="brand-title" id="projTitle">FastAPI 구조 분석기</span>
+    <span class="live-badge"><span class="pulse-dot"></span>실시간</span>
+  </div>
+
+  <div class="toolbar">
+    <div class="seg-toggle">
+      <button class="seg-btn active" id="btnLane" onclick="setMode('lane')">레인 지도</button>
+      <button class="seg-btn" id="btnCanvas" onclick="setMode('canvas')">자유 캔버스</button>
+      <button class="seg-btn" id="btnErd" onclick="setMode('erd')">DB ERD</button>
+    </div>
+
+    <select class="api-select" id="apiSelect" onchange="onApiSelectChange(this.value)">
+      <option value="">API 경로 추적</option>
+    </select>
+
+    <!-- @tier xray --><button class="btn btn-primary" onclick="openXrayPicker()" title="함수 내부 순서도·변수 변신·한 줄 해부·SQL 번역">함수 해부실</button><!-- @end -->
+
+    <div class="more-wrap" id="moreWrap">
+      <button type="button" class="btn btn-ghost" id="btnMore" onclick="toggleMoreMenu(event)" title="나머지 도구">더 보기</button>
+      <div class="more-menu" id="moreMenu" role="menu">
+        <!-- @tier studio -->
+        <button type="button" class="more-item" role="menuitem" onclick="openDeepAnalysis('auth'); closeMoreMenu()" title="인증·인가 매트릭스 · 미들웨어·계약서 · 실시간 DB · 외부·테스트 커버리지">API 심층</button>
+        <button type="button" class="more-item" role="menuitem" onclick="openAudit(); closeMoreMenu()" title="보안 · 설계 · N+1 성능 자동 진단">진단</button>
+        <button type="button" class="more-item" role="menuitem" onclick="openSandbox(); closeMoreMenu()" title="로컬 서버 API 실행 + JWT 자동 주입 + SQLite Diff">API 테스트</button>
+        <button type="button" class="more-item" role="menuitem" onclick="openAlembic(); closeMoreMenu()" title="Alembic DB 마이그레이션 타임라인과 Drift">DB 이력</button>
+        <button type="button" class="more-item btn-err-idle" role="menuitem" id="btnLiveErr" onclick="openLiveErrors(); closeMoreMenu()" title="실시간 런타임 에러 및 지도 표시">에러 0</button>
+        <!-- @end -->
+        <button type="button" class="more-item" role="menuitem" onclick="openGlossary(); closeMoreMenu()" title="내 프로젝트 실제 코드로 파이썬·백엔드 원리를 배웁니다">원리 도감</button>
+        <button type="button" class="more-item" role="menuitem" id="btnSnap" onclick="saveSnapshot(); closeMoreMenu()" title="수업 전 현재 코드 상태를 기준점으로 저장합니다">기준점</button>
+        <button type="button" class="more-item" role="menuitem" id="btnChanged" onclick="toggleOnlyChanged(); closeMoreMenu()" title="기준점 이후 새로 추가되거나 수정된 파일만 강조합니다">변경만</button>
+      </div>
+    </div>
+
+    <input class="search-box" id="searchBox" type="text" placeholder="파일·API·모델 검색" oninput="applyFilters()" />
+    <button class="btn btn-ghost" onclick="loadMap(true)" title="수동 새로고침">새로고침</button>
+  </div>
+</header>
+
+<div class="subbar">
+  <div class="sub-stats" id="subStats">스캔 중...</div>
+  <div class="legend">
+    <span id="snapBadgeWrap"></span>
+    <span class="legend-item"><span class="swatch" style="background:#a78bba"></span>진입·설정</span>
+    <span class="legend-item"><span class="swatch" style="background:#6ea8fe"></span>API 입구</span>
+    <span class="legend-item"><span class="swatch" style="background:#b8a56a"></span>스키마</span>
+    <span class="legend-item"><span class="swatch" style="background:#c09a7a"></span>로직</span>
+    <span class="legend-item"><span class="swatch" style="background:#7a8fa0"></span>DB</span>
+    <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:#cbd5e1;white-space:nowrap;">
+      <input type="checkbox" id="hideEmptyInit" checked onchange="renderAll()" /> 빈 __init__ 숨김
+    </label>
+  </div>
+</div>
+
+<div class="workspace">
+<!-- @tier xray -->
+
+  <!-- 좌측 접이식 프로젝트 파일 트리 사이드바 -->
+  <aside class="tree-sidebar" id="treeSidebar">
+    <div class="tree-head">
+      <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+        <span style="font-size:13.5px;font-weight:600;color:#fff;white-space:nowrap;">파일 트리</span>
+        <span class="tree-cnt" id="treeTotalCnt">0</span>
+      </div>
+      <button class="tree-mini-btn" onclick="toggleTreeSidebar(false)" title="사이드바 닫기 (Cmd+B)">닫기</button>
+    </div>
+    <div class="tree-tools">
+      <input id="treeFilter" class="tree-filter" type="text" placeholder="파일명 필터..." oninput="renderFileTree()" />
+      <button class="tree-mini-btn" onclick="expandAllDirs(true)" title="모두 펼치기">＋</button>
+      <button class="tree-mini-btn" onclick="expandAllDirs(false)" title="모두 접기">－</button>
+    </div>
+    <div class="tree-body" id="treeBody">불러오는 중...</div>
+  </aside>
+<!-- @end -->
+  <div class="map-viewport" id="mapViewport" onclick="onBgClick(event)">
+    <!-- 모드 1: 구역 레인 지도 -->
+    <div id="laneView">
+      <div class="lane-stage" id="laneStage">
+        <svg class="edges-layer" id="laneEdges"></svg>
+      </div>
+    </div>
+
+    <!-- 모드 2: 자유 캔버스 -->
+    <div id="canvasView">
+      <div class="canvas-controls" onclick="event.stopPropagation()">
+        <button class="btn" onclick="zoomWorld('canvas', 1.15)">＋ 확대</button>
+        <button class="btn" onclick="zoomWorld('canvas', 0.87)">－ 축소</button>
+        <button class="btn" onclick="resetWorldView('canvas')">화면 맞춤</button>
+        <button class="btn" onclick="resetNodePositions('canvas')">자동 정렬</button>
+      </div>
+      <div id="canvasWorld">
+        <svg class="edges-layer" id="canvasEdges" width="3200" height="2200"></svg>
+        <div id="canvasZones"></div>
+        <div id="canvasNodes"></div>
+      </div>
+    </div>
+
+    <!-- 모드 3: DB 테이블 관계도 (ERD) -->
+    <div id="erdView">
+      <div class="canvas-controls" onclick="event.stopPropagation()">
+        <button class="btn" onclick="zoomWorld('erd', 1.15)">＋ 확대</button>
+        <button class="btn" onclick="zoomWorld('erd', 0.87)">－ 축소</button>
+        <button class="btn" onclick="resetWorldView('erd')">화면 맞춤</button>
+        <button class="btn" onclick="resetNodePositions('erd')">자동 정렬</button>
+        <span class="erd-guide"><b>PK</b>=기본키 · <b>FK</b>=외래키 · 실선=FK(N:1) / 점선=relationship</span>
+      </div>
+      <div id="erdWorld">
+        <svg class="edges-layer" id="erdEdges" width="3200" height="2200"></svg>
+        <div id="erdNodes"></div>
+      </div>
+    </div>
+
+    <!-- 하단 API 요청 경로 애니메이션 바 -->
+    <div class="trace-dock" id="traceDock" onclick="event.stopPropagation()">
+      <div class="trace-header">
+        <div>
+          <span style="color:var(--cyan);font-weight:600;font-size:13px;" id="traceTitle"></span>
+          <span style="color:var(--muted);font-size:12px;margin-left:8px;" id="traceDesc"></span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn btn-neon" onclick="playTraceAnimation()">다시 재생</button>
+          <button class="btn" onclick="clearTrace()">종료</button>
+        </div>
+      </div>
+      <div class="trace-steps" id="traceSteps"></div>
+    </div>
+  </div>
+
+  <!-- 우측 상세 패널 (기존 2탭 유지 + 3번째 ' 원리·의도' 탭 추가) -->
+  <aside class="drawer closed" id="drawer">
+    <div class="drawer-resizer" id="drawerResizer" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" title="드래그하여 너비 조절 · 더블클릭하면 기본 너비로"></div>
+    <div class="drawer-head">
+      <div style="min-width:0;">
+        <div class="mono" style="font-size:13px;font-weight:600;word-break:break-all;" id="dPath"></div>
+        <div class="node-meta" id="dMeta"></div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px;" id="dRoleDesc"></div>
+      </div>
+      <button class="btn btn-ghost" onclick="closeDrawer()">닫기</button>
+    </div>
+    <div class="drawer-tabs">
+      <button class="dtab active" id="dtabInfo" onclick="setDrawerTab('info')">기능·연결</button>
+      <button class="dtab" id="dtabCode" onclick="setDrawerTab('code')">코드·주석</button>
+      <button class="dtab purple" id="dtabPrinciple" onclick="setDrawerTab('principle')">원리·의도</button>
+    </div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+</div>
+
+<!-- [NEW] 내 프로젝트 실제 코드로 배우는 파이썬·백엔드 원리 도감 모달 -->
+<div class="modal-bg" id="glossaryBg" onclick="if(event.target===this) closeGlossary()">
+  <div class="modal">
+    <div class="modal-head">
+      <div>
+        <strong style="font-size:15px;color:#fff;">내 프로젝트 코드로 배우는 파이썬 · 백엔드 6대 원리 도감</strong>
+        <div style="font-size:12px;color:var(--muted);margin-top:2px;">파이썬 문법을 몰라도 괜찮습니다. 현재 프로젝트에서 실제로 쓰인 코드 줄을 예시로 바로 연결해 보여줍니다.</div>
+      </div>
+      <button class="btn" onclick="closeGlossary()">닫기 (ESC)</button>
+    </div>
+    <div class="modal-body" id="glossaryBody">불러오는 중...</div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<!-- @tier xray -->
+
+<!-- 함수 해부실 모달 -->
+<div class="modal-bg" id="xrayBg" onclick="if(event.target===this) closeXray()">
+  <div class="xray-modal">
+    <div class="xray-head">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+              <strong id="xrayTitle" style="font-size:14.5px;color:#fff;">함수 해부실</strong>
+        <select id="xrayFuncSelect" class="api-select" style="max-width:300px;" onchange="onXraySelectChange(this.value)">
+          <option value="">함수 선택...</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn" onclick="xrayJumpToSource()">원본 코드로</button>
+        <button class="btn" onclick="closeXray()">닫기 (ESC)</button>
+      </div>
+    </div>
+    <div class="xray-tabs">
+      <button class="xtab active" data-xtab="flow" onclick="setXrayTab('flow')">순서도</button>
+      <button class="xtab" data-xtab="sim" onclick="setXrayTab('sim')">변수 변신</button>
+      <button class="xtab" data-xtab="oneliner" onclick="setXrayTab('oneliner')">한 줄 해부</button>
+      <button class="xtab" data-xtab="sql" onclick="setXrayTab('sql')">ORM → SQL</button>
+      <button class="xtab" data-xtab="relay" onclick="setXrayTab('relay')">호출 릴레이</button>
+    </div>
+    <div class="xray-body" id="xrayBody">
+      <div style="text-align:center;padding:40px;color:var(--muted);">해부할 함수를 선택해 주세요.</div>
+    </div>
+  </div>
+</div>
+<!-- @end -->
+<!-- @tier studio -->
+
+<!-- [NEW] API 심층분석 4탭 모달 (나머지 20% 5대 기능 통합) -->
+<div class="modal-bg" id="deepBg" onclick="if(event.target===this) closeStudioModal('deepBg')">
+  <div class="studio-modal">
+    <div class="studio-head">
+      <div>
+        <strong style="font-size:15px;color:#fff;">API 심층 분석 (인증·인가 · 미들웨어·계약서 · 실제 DB · 외부·테스트)</strong>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">백엔드 API의 접근제어(401/403), 요청 관문, 상태코드 계약, SQLite 실데이터, 테스트 커버리지를 한 화면에서 봅니다.</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-deep" onclick="loadDeepTab(DEEP_TAB, true)">↻ 새로고침</button>
+        <button class="btn" onclick="closeStudioModal('deepBg')">닫기 (ESC)</button>
+      </div>
+    </div>
+    <div class="studio-tabs">
+      <button class="stab active" data-dtab="auth" onclick="loadDeepTab('auth')">① 인증·인가 매트릭스</button>
+      <button class="stab" data-dtab="contract" onclick="loadDeepTab('contract')">②③ 미들웨어 & API 계약서</button>
+      <button class="stab" data-dtab="db" onclick="loadDeepTab('db')">④ 실시간 DB & SQL</button>
+      <button class="stab" data-dtab="outbound" onclick="loadDeepTab('outbound')">⑤ 외부·업로드·테스트</button>
+    </div>
+    <div class="studio-body" id="deepBody">불러오는 중...</div>
+  </div>
+</div>
+
+<!-- 보안·설계·N+1 진단 모달 -->
+<div class="modal-bg" id="auditBg" onclick="if(event.target===this) closeStudioModal('auditBg')">
+  <div class="studio-modal">
+    <div class="studio-head">
+      <div>
+        <strong style="font-size:15px;color:#fff;">백엔드 보안 · 설계 · N+1 성능 자동 진단</strong>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">하드코딩 시크릿, SQLi, CORS, response_model 누락, N+1 쿼리·트랜잭션 함정을 자동 검사합니다.</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-audit" onclick="loadAudit()">↻ 다시 스캔</button>
+        <button class="btn" onclick="closeStudioModal('auditBg')">닫기 (ESC)</button>
+      </div>
+    </div>
+    <div class="studio-body" id="auditBody">스캔 중...</div>
+  </div>
+</div>
+
+<!-- 내장 API 실행 샌드박스 모달 (JWT 자동 주입 + SQLite Diff) -->
+<div class="modal-bg" id="sandboxBg" onclick="if(event.target===this) closeStudioModal('sandboxBg')">
+  <div class="studio-modal">
+    <div class="studio-head">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:15px;color:#fff;">내장 API 실행 샌드박스</strong>
+        <select id="sbEpSelect" class="api-select" style="max-width:300px;" onchange="loadSandboxSpec(this.value)"></select>
+      </div>
+      <button class="btn" onclick="closeStudioModal('sandboxBg')">닫기 (ESC)</button>
+    </div>
+    <div class="studio-body" id="sandboxBody">API를 선택하세요.</div>
+  </div>
+</div>
+
+<!-- Alembic 마이그레이션 타임라인 모달 -->
+<div class="modal-bg" id="alembicBg" onclick="if(event.target===this) closeStudioModal('alembicBg')">
+  <div class="studio-modal">
+    <div class="studio-head">
+      <div>
+        <strong style="font-size:15px;color:#fff;">Alembic DB 마이그레이션 타임라인 & 모델 불일치 감지기</strong>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">버전별 테이블 변화 이력과 현재 models.py 간 미반영 컬럼(Drift)을 대조합니다.</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-alembic" onclick="loadAlembic()">↻ 다시 스캔</button>
+        <button class="btn" onclick="closeStudioModal('alembicBg')">닫기 (ESC)</button>
+      </div>
+    </div>
+    <div class="studio-body" id="alembicBody">스캔 중...</div>
+  </div>
+</div>
+
+<!-- 실시간 에러 & 지도 점멸 모달 -->
+<div class="modal-bg" id="liveErrBg" onclick="if(event.target===this) closeStudioModal('liveErrBg')">
+  <div class="studio-modal">
+    <div class="studio-head">
+      <div>
+        <strong style="font-size:15px;color:#fff;">실시간 런타임 에러 & 지도 점멸 관제 (logclean 연동)</strong>
+        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">서버에서 500/예외가 터지면 지도의 해당 파일 블록이 빨간색으로 점멸합니다.</div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button class="btn btn-fire" onclick="fireTestFlash()"> 점멸 테스트</button>
+        <button class="btn" onclick="clearLiveErrors()"> 전체 해소</button>
+        <button class="btn" onclick="closeStudioModal('liveErrBg')">닫기 (ESC)</button>
+      </div>
+    </div>
+    <div class="studio-body" id="liveErrBody">불러오는 중...</div>
+  </div>
+</div>
+<!-- @end -->
+
+<script src="/static/js/map.js"></script>
+<!-- @tier xray --><script src="/static/js/xray.js"></script><!-- @end -->
+<!-- @tier studio --><script src="/static/js/studio.js"></script><!-- @end -->
+</body>
+</html>

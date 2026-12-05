@@ -1,0 +1,4 @@
+# 테스트용 (FastAPI TestClient가 사용)
+#   pip install -r requirements-dev.txt
+-r requirements.txt
+httpx>=0.27

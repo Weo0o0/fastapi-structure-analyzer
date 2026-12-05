@@ -1,0 +1,9 @@
+# FastAPI 구조 분석기 — 실행에 필요한 패키지 (Python 3.10+)
+#   pip install -r requirements.txt
+# 설치하지 않고 쓰려면: python devtools/run_studio.py --legacy  (표준 라이브러리 서버)
+# pydantic(v2)은 fastapi가 함께 설치합니다.
+fastapi>=0.115
+uvicorn>=0.30
+#
+# 참고: samples/mini-library 를 실제 서버로 띄워 샌드박스를 체험하려면
+#   pip install -r samples/mini-library/requirements.txt

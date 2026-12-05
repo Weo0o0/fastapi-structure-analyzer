@@ -1,0 +1,118 @@
+# 변경 기록 (CHANGELOG)
+
+## 2026-12-05 — 이름 통일, 샘플 ISBN 수정, 화면 정리 반영
+
+- 화면 제목·헤더, 시작 안내 문구, `/docs` 제목을 **FastAPI 구조 분석기**(영문: FastAPI Structure Analyzer)로 통일했습니다. 내부 모듈 이름(`codemap.py` 등)과 localStorage 키는 그대로 둡니다.
+- 샌드박스 샘플 `isbn`을 시드 책과 겹치지 않는 `978-89-76543-21-0`으로 바꿔, 샘플 `POST /books`가 그대로 보내도 `201`이 됩니다.
+- 문서(README, docs/features, docs/architecture)를 새 화면(상단 **함수 해부실** + **더 보기**, 초보자 주석 기본 OFF, 사이드바 너비 조절, 해부실 타임라인)에 맞춰 고쳤습니다. 스크린샷과 데모 GIF 3종을 다시 찍었습니다.
+- 학습 기록 1장에 작성자가 직접 말한 과정 3일차(「계층 분리와 트랜잭션」)의 경험을 보탰습니다.
+
+## 2026-12-04 (4차, v3) — 스튜디오 서버를 FastAPI로 전환 (SPLIT_PLAN 4단계)
+
+분석 엔진(`codemap*.py`, `*_engine.py`, `sandbox_proxy.py` 등)은 그대로 두고 **서버 층만** 바꿨습니다. 단계별로 따로 커밋.
+테스트: `python -m unittest discover -s tests` — FastAPI 설치 환경 127개 통과(최신·최소 버전 둘 다), FastAPI 없는 환경 124개 실행·24개 건너뜀(레거시만).
+
+### 1단계 — 기능별 APIRouter (`devtools/studio_api/`)
+- `routers/pages.py`(`/`, `/favicon.ico`, `/static/*`), `project.py`, `xray.py`, `glossary.py`, `analysis.py`, `trace.py`, `sandbox.py`, `live_errors.py`.
+- 모든 경로·메서드·쿼리 이름·JSON 모양을 예전과 같게 유지 → **화면 JS 수정 0줄**. 레거시와 GET 응답 비교 26/26 동일.
+
+### 2단계 — Pydantic v2 모델 (`studio_api/schemas.py`)
+- 요청 본문: `SandboxRunRequest`, `LiveErrorIn`, `LiveErrorClearIn`. 응답: `StatusOut`, `LiveErrorState` 등.
+- `line` 같은 숫자 쿼리는 타입으로 검사 → 잘못된 값은 **422** + 한국어 `error` 키(화면이 그대로 표시).
+
+### 3단계 — 보호 장치를 미들웨어로 (`studio_api/security.py` `LocalOnlyGuard`)
+- Host+포트 검사(403), POST는 `application/json`만(415), 본문 크기 제한(2MB 초과 400, 길이 없음 411), `/api/` 응답 `no-store`.
+- 샌드박스 보호(호스트 허용 목록·리다이렉트 미추적·스튜디오 포트 차단·시크릿 마스킹)는 `sandbox_proxy.py` 그대로.
+
+### 4단계 — `/static` 제공
+- 레거시와 같은 `frontend_loader.read_static()` 사용(확장자 허용 목록·점 파일 금지·경로 탈출 차단). 원본 경로(raw path)로 한 번만 해석.
+- `redirect_slashes=False` — `/static` 같은 경로가 307로 튀지 않고 404.
+
+### 5단계 — 실행 진입점
+- `python devtools/run_studio.py [경로]` → uvicorn을 코드로 실행(127.0.0.1 전용, reload 없음, server 헤더 숨김).
+- `--legacy` → 예전 표준 라이브러리 http.server(`devtools/studio_legacy.py`).
+- FastAPI가 없으면 한국어 안내(`pip install -r requirements.txt` 또는 `--legacy`) 후 종료코드 2. 포트 사용 중이면 안내 후 1.
+- `requirements.txt`(fastapi, uvicorn), `requirements-dev.txt`(+httpx, 테스트용). 최소 버전(fastapi 0.115.0·uvicorn 0.30.0·httpx 0.27.0)으로도 전체 테스트 통과 확인
+  (이 과정에서 옛 FastAPI가 `func`라는 함수 인자 이름과 충돌하는 문제를 찾아 `/api/xray`의 인자를 `func_name`(쿼리 이름은 그대로 `func`)으로 바꿈). `/docs`(Swagger UI) 한국어 제목·설명.
+
+### 6단계 — 테스트
+- 서버 테스트를 레거시·FastAPI 양쪽에서 실행(`tests/studio_servers.py`). `tests/test_fastapi_server.py` 추가:
+  422·415·본문 크기·Host 403(`/docs` 포함)·`/static` 경로 탈출(실제 uvicorn에 원시 요청)·샌드박스 리다이렉트/자기 포트/외부 차단·토큰 마스킹·레거시와 응답 동일성·OpenAPI 목록·진입점.
+- 헤드리스 브라우저로 FastAPI 서버의 모든 화면 확인(콘솔 에러 0), 실제 uvicorn → `--pipe` 점멸 재확인.
+
+### 동작이 달라진 점 (FastAPI 모드만, `--legacy`는 예전 그대로)
+- `/api/xray?line=abc` → 예전엔 0으로 처리, 이제 422. (화면은 항상 숫자를 보내므로 영향 없음)
+- `/api/live_errors` POST: `line`이 정수로 바꿀 수 없는 값이면 422(예전 0), 깨진 JSON은 422(예전 400), JSON 배열 본문은 422(예전 `{}` 취급).
+- Content-Length 없는 POST는 411. 없는 경로 404는 JSON `{"detail":"Not Found"}`(예전 HTML 에러 페이지).
+- Host 헤더가 아예 없는 요청: uvicorn이 HTTP/1.1 규칙으로 400 (예전 403) — 둘 다 거절.
+
+## 2026-12-04 (3차, v2) — logclean 추가·고도화, 실제 --pipe 검증, 단독 서버 Host 검사, 오탐 축소, JS 분리
+
+단계별로 따로 커밋했습니다. 테스트: `python -m unittest discover -s tests` (95개).
+
+### 1단계 — `devtools/logclean.py` 추가·고도화
+- 개인 PC 절대경로(`/Users/...`) 제거, 상대경로 예시로.
+- 버그 수정: OOM/CORS가 `room`·`decors` 안에서도 걸리던 부분 문자열 오탐(단어 경계), uvicorn `ERROR:` 줄을 PostgreSQL 에러로 오인,
+  API 4xx/5xx 이벤트에 진단 없음, 임계치가 "누적"이라 100초 간격 401도 경고 + 한 번 경고하면 영원히 침묵,
+  SQLAlchemy 에러가 다음 로그 줄이 올 때까지 출력 안 됨, import만 해도 stdout 설정을 바꾸던 부작용,
+  `\lib\` 폴더면 내 코드도 라이브러리로 숨김, Nginx 크기 `-` 미인식, ExceptionGroup 테두리(`|`, `+-+`)로 프레임 파싱 실패,
+  `--threshold 0` 허용, ANSI 색상 코드가 섞이면 파싱 실패.
+- 마스킹 강화: Cookie/Set-Cookie, Basic/Token/Digest, X-API-Key류, 서명 없는 JWT(alg=none), `?token=`·`access_token=`·`api_key=` 등, 선택적 이메일(`--mask-email`). 모든 정규식 길이 상한(ReDoS 방지, 10만 자 입력 1초 이내 테스트).
+- 진단 강화: FastAPI(`ResponseValidationError`, `RequestValidationError`, python-multipart 누락, ASGI 앱 로드 실패, 포트 사용 중), SQLAlchemy(`PendingRollbackError`, `DetachedInstanceError`, `no such column/table`), Alembic(Multiple heads, Can't locate revision, not up to date), 상태코드별 진단.
+- 임계치를 시간창으로(`--window`, 기본 60초), `--json` 출력(JSONL), `--clip`이 Linux(wl-paste/xclip/xsel)·Windows(PowerShell)에서도 동작하고 없으면 안내 후 종료.
+- `live_errors.py`: devtools의 logclean을 그대로 사용, 파이프 출력에서는 색상 끔, `--threshold/--window` 전달.
+
+### 2단계 — 실제 uvicorn → `live_errors.py --pipe` 검증 (여기서 찾은 버그 수정)
+- `eval()` 같은 `<string>` 프레임이 "내 코드 위치"로 잡히던 문제 → 실제 파일 프레임(`books.py:42 debug_eval`)으로.
+- 연쇄 예외(`sqlite3.IntegrityError` → `sqlalchemy.exc.IntegrityError`)가 두 이벤트로 갈라지고 앞쪽은 venv 위치로 표시 → 하나로 합치고 "원인 예외"로 표시.
+- 파이프/파일 출력에서 반복 압축 줄이 `\r`로 겹쳐 쓰이던 문제 → 터미널이 아닐 때는 줄바꿈.
+- 샘플에 `GET /auth/me`(가짜 토큰이 아니면 401) 추가.
+
+### 3단계 — 단독 서버 Host 검사
+- `codemap.py`, `codemap_xray.py` 단독 서버도 Host가 `127.0.0.1/localhost/[::1]:<포트>`가 아니면 403. 스튜디오도 포트까지 검사하도록 강화.
+- 공용 `local_guard.py`, 서버 생성 함수 `build_server()`/`build_enhanced_server()` 분리(테스트용). 두 서버 모두 GET 전용(POST 없음).
+
+### 4단계 — 역할 분류·줄 힌트 오탐 축소
+- 함정 fixture(`tests/fixtures/tricky_project`): 역할 오분류 10/17 → 0/17, 줄 힌트 오탐 12 → 0 (누락 0 유지).
+- 역할: 경로를 단어로 쪼개 정확히 비교, `create_engine` 등은 실제 호출(AST)만, `BaseSettings` 클래스는 스키마가 아니라 설정(CONFIG), 하위 폴더의 FastAPI 없는 `main.py`는 진입점 아님, `test_*.py`/`tests/`/`conftest.py`만 테스트.
+- 줄 힌트: tokenize로 문자열·주석을 지운 코드로 판별, 클래스 부모는 AST로 정확히 비교, commit/add/delete 등은 db/session 변수에만, `selectors.select(` 같은 남의 select 제외.
+- 실제 코드 비교: 샘플 mini-library 변화 0건, 원본 도구 소스 기준 역할 3건·힌트 34건이 오탐에서 정상으로.
+
+### 5단계 — JS/CSS 파일 분리 (SPLIT_PLAN 1·2단계 완료)
+- 인라인 `<script>`/`<style>`을 `frontend/js/{map,xray,studio}.js`, `frontend/css/{map,xray,studio}.css`로.
+- 3겹 `str.replace` 조립 삭제 → `frontend/index.html` 한 장에 모든 화면 요소를 적고 `<!-- @tier xray -->…<!-- @end -->`로 단계 표시. 표시가 어긋나면 바로 에러.
+- `/static/` 라우트(세 서버 공통): css/js 폴더와 허용 확장자만, 경로 탈출·인코딩 우회·숨김 파일 차단, 올바른 Content-Type + nosniff.
+- 조립 결과 비교: 세 단계 모두 마크업 순서 동일, 스크립트 3개·CSS 내용 동일. 헤드리스 크롬으로 모든 화면 확인 — 콘솔 에러 0, 실패 요청 0.
+- 단독 서버 `/favicon.ico` 404 → 204.
+
+## 2026-12-04 — 고질점 수정 + 패키징
+
+원본 zip은 그대로 두고 복사본에서 작업했습니다. 모든 수정은 `tests/test_fixes.py`(27개)로 검증합니다.
+
+### 분석 정확도 수정
+- **DeclarativeBase를 테이블로 오인** (`codemap.py`): `class Base(DeclarativeBase): pass`처럼 `__tablename__`도 컬럼도 없는 공통 부모(또는 `__abstract__ = True`)는 모델에서 제외.
+  → ERD의 빈 `Base` 상자, Alembic drift의 가짜 `base` 테이블이 사라짐. `create_engine`/`sessionmaker`가 있는 파일은 "DB 연결"(DB_CONFIG)로 분류. 해당 줄 힌트도 "공통 부모"로 설명.
+- **페이지네이션 오탐** (`audit_engine.py`): 응답이 `list[...]`류이거나, 타입이 없을 때 본문에서 `.all()`/리스트 반환이 보이는 GET만 경고. `/books/debug` 같은 단건 API는 제외.
+- **모든 yield를 "세션 대여"로 설명** (`codemap.py`): DB 세션 의존성 함수(get_db 등) 안의 yield만 세션 대여로, 나머지는 "제너레이터"로 설명.
+- **로그인 API를 "새 데이터 등록"으로 설명** (`codemap.py`): POST login/token/oauth → "토큰 발급(로그인)", refresh/logout/register도 구분.
+- **API 계약서 기본 성공 코드 오표기** (`contract_engine.py`): FastAPI 기본값대로 `status_code` 미지정 시 200. (기존: POST는 201, DELETE는 204로 잘못 표시)
+
+### 보안 수정
+- **샌드박스 리다이렉트 추적** (`sandbox_proxy.py`): 3xx를 따라가지 않고 상태코드·Location만 보여줌 → 로컬 서버를 거친 외부 주소 호출(SSRF 우회) 차단.
+- **샌드박스가 스튜디오 자신을 호출** (`sandbox_proxy.py`, `run_studio.py`): 스튜디오 포트는 호출 불가.
+- **실시간 에러 화면 XSS** (`live_errors.py`): 에러 이벤트의 `file` 값이 화면 onclick 속성에 들어가 스크립트가 실행되던 문제. 프로젝트 안 실제 파일 경로만 인정.
+- **CSRF / DNS 리바인딩** (`run_studio.py`): POST는 `Content-Type: application/json`만 허용, Host 헤더는 127.0.0.1/localhost/[::1]만 허용.
+
+### 안정성 수정
+- `live_errors`: 줄 번호가 숫자가 아니면(`"abc"`) 서버 스레드가 예외로 죽고 응답이 끊기던 문제 → 0으로 처리.
+- `live_errors`: `logclean.py`가 없을 때 이유·찾은 위치·대안(`--test-notify`)을 안내하고 종료코드 2로 종료. 분석 대상 폴더도 탐색, `--root` 옵션 추가(기존에는 항상 devtools 상위 폴더 기준).
+- `live_errors`: `lstrip("./")`가 `.env`를 `env`로 바꾸던 문제 수정. `--self-test`가 실제 결과를 검사하도록 수정.
+- `sandbox_proxy`: HTTP 에러 응답 연결을 닫아 소켓 누수 방지.
+- `run_studio`: 시작 안내 문구가 파이프/백그라운드 실행에서 안 보이던 문제(출력 버퍼링) → 줄 단위 출력 + flush.
+- `run_studio`: `/favicon.ico` 404 콘솔 에러 제거(204 응답). 서버 생성 함수 `build_studio_server()` 분리(테스트용).
+- `project_root`: 저장소만 받아 인자 없이 실행하면 `samples/mini-library`를 엶.
+
+### 구조·패키징
+- 화면 HTML/CSS/JS를 파이썬 문자열에서 `devtools/frontend/*.html, *.css` 파일로 분리(조립 결과 HTML은 분리 전과 바이트 단위로 동일).
+- `README.md`, `FEATURES.md`, `SPLIT_PLAN.md`, `requirements.txt`, `.gitignore`, `samples/mini-library`(가짜 비밀값), `tests/` 추가.
+- 배포 zip에서 `__pycache__`, `__MACOSX` 제거.
