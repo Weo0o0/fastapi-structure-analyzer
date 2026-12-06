@@ -200,27 +200,41 @@ _PATH_METHOD_SINKS = {"read_text", "read_bytes", "write_text", "write_bytes", "u
 _PATH_ARG_SINKS = {"FileResponse", "open", "send_file", "remove", "rename", "copy", "copyfile", "move"}
 
 
-def _is_uuid_generated_name(node: ast.AST | None) -> bool:
+def _is_uuid_generated_name(node: ast.AST | None, tainted: set[str]) -> bool:
     if node is None or (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)):
         return False
-    return any(isinstance(c, ast.Call) and _call_name(c).split(".")[-1] in _UUID_CALLS for c in ast.walk(node))
+    return not (names_in(node) & tainted) and any(
+        isinstance(c, ast.Call) and _call_name(c).split(".")[-1] in _UUID_CALLS
+        for c in ast.walk(node)
+    )
 
 
-def _fullmatch_guarded_vars(fn: ast.AST) -> set[str]:
+def _fullmatch_guarded_vars(fn: ast.AST, sink: ast.AST) -> set[str]:
     guarded: set[str] = set()
-    for n in ast.walk(fn):
-        if not isinstance(n, ast.If):
-            continue
-        calls = [c for c in ast.walk(n.test) if isinstance(c, ast.Call) and _call_name(c).split(".")[-1] == "fullmatch"]
-        if not calls:
-            continue
-        is_neg = isinstance(n.test, ast.UnaryOp) and isinstance(n.test.op, ast.Not)
-        exits = any(isinstance(s, (ast.Raise, ast.Return)) for s in n.body)
-        if not is_neg or exits:
-            for c in calls:
-                for a in c.args:
-                    if isinstance(a, ast.Name):
-                        guarded.add(a.id)
+    def contains(root: ast.AST, target: ast.AST) -> bool:
+        return any(node is target for node in ast.walk(root))
+
+    def visit_block(statements: list[ast.stmt]) -> None:
+        for i, statement in enumerate(statements):
+            if isinstance(statement, ast.If):
+                calls = [c for c in ast.walk(statement.test) if isinstance(c, ast.Call) and _call_name(c).split(".")[-1] == "fullmatch"]
+                if calls:
+                    vars_in_calls = {a.id for c in calls for a in c.args if isinstance(a, ast.Name)}
+                    is_neg = isinstance(statement.test, ast.UnaryOp) and isinstance(statement.test.op, ast.Not)
+                    exits = any(isinstance(s, (ast.Raise, ast.Return)) for s in statement.body)
+                    if is_neg and exits and any(contains(s, sink) for s in statements[i + 1:]):
+                        guarded.update(vars_in_calls)
+                    if not is_neg and any(contains(s, sink) for s in statement.body):
+                        guarded.update(vars_in_calls)
+            for field in ("body", "orelse", "finalbody"):
+                children = getattr(statement, field, None)
+                if isinstance(children, list):
+                    visit_block(children)
+            for handler in getattr(statement, "handlers", ()):
+                visit_block(handler.body)
+
+    if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        visit_block(fn.body)
     return guarded
 
 
@@ -233,7 +247,7 @@ def _rule_path(ctx: Any) -> None:
         if re.search(r"\.resolve\(\).*is_relative_to|commonpath", h_src, re.S):
             safe_helpers.add(h.name)
     for fn in _functions(ctx.tree):
-        tainted = _raw_tainted_params(fn) - _fullmatch_guarded_vars(fn)
+        tainted = _raw_tainted_params(fn)
         aliases: set[str] = set()
         src = ast.get_source_segment(full_src, fn) or ""
         safe = bool(re.search(r"\.resolve\(\).*is_relative_to|commonpath|secure_filename|basename", src, re.S))
@@ -247,9 +261,10 @@ def _rule_path(ctx: Any) -> None:
                     continue
                 allowlisted = isinstance(val, ast.Subscript) and isinstance(val.value, ast.Name) and val.value.id in allowlists
                 helper_guarded = isinstance(val, ast.Call) and _call_name(val).split(".")[-1] in safe_helpers
-                uuid_gen = _is_uuid_generated_name(val)
-                val_tainted = _expr_tainted(val, tainted, _PATH_SAN) or (
-                    isinstance(val, ast.Call) and _call_name(val).endswith("join") and _expr_tainted(val, tainted)
+                assignment_tainted = tainted - _fullmatch_guarded_vars(fn, n)
+                uuid_gen = _is_uuid_generated_name(val, assignment_tainted)
+                val_tainted = _expr_tainted(val, assignment_tainted, _PATH_SAN) or (
+                    isinstance(val, ast.Call) and _call_name(val).endswith("join") and _expr_tainted(val, assignment_tainted)
                 )
                 if allowlisted or helper_guarded or uuid_gen or not val_tainted:
                     tainted.difference_update(targets)
@@ -268,7 +283,8 @@ def _rule_path(ctx: Any) -> None:
                 arg = n.args[-1] if name.endswith(("copy", "copyfile", "move", "rename")) else n.args[0]
             else:
                 continue
-            if safe or not (_expr_tainted(arg, tainted, ("basename", "secure_filename", ".name")) or bool(names_in(arg) & aliases)):
+            sink_tainted = tainted - _fullmatch_guarded_vars(fn, n)
+            if safe or not (_expr_tainted(arg, sink_tainted, ("basename", "secure_filename", ".name")) or bool(names_in(arg) & aliases & sink_tainted)):
                 continue
             if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Div) and not _expr_tainted(arg.right, tainted, ("basename", "secure_filename", ".name")):
                 continue
@@ -435,15 +451,30 @@ def _test_file(rel: str) -> bool:
 def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any]) -> None:
     root=root.resolve()
     parsed = list(_parse_project(root, proj))
-    safe_path_helpers: set[str] = set()
-    for _, tree, lines in parsed:
+    safe_by_module: dict[str, set[str]] = {}
+    for rel, tree, lines in parsed:
+        module = Path(rel).with_suffix("").as_posix().replace("/", ".")
+        if module.endswith(".__init__"):
+            module = module[:-9]
         src_all = "\n".join(lines)
         for h in _functions(tree):
             h_src = ast.get_source_segment(src_all, h) or ""
             if re.search(r"\.resolve\(\).*is_relative_to|commonpath", h_src, re.S) and any(isinstance(s, ast.Return) for s in ast.walk(h)):
-                safe_path_helpers.add(h.name)
+                safe_by_module.setdefault(module, set()).add(h.name)
     for rel,tree,lines in parsed:
-        ctx=SimpleNamespace(rel=rel,tree=tree,lines=lines,add_finding=add_finding,safe_path_helpers=safe_path_helpers)
+        parts = Path(rel).with_suffix("").parts
+        package = parts if parts[-1] == "__init__" else parts[:-1]
+        imported_helpers: set[str] = set()
+        for node in tree.body:
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            base = package[:max(0, len(package) - node.level + 1)] if node.level else ()
+            module = ".".join((*base, *(node.module.split(".") if node.module else ())))
+            candidates = [names for name, names in safe_by_module.items() if name == module or name.endswith("." + module)]
+            for alias in node.names:
+                if any(alias.name in names for names in candidates):
+                    imported_helpers.add(alias.asname or alias.name)
+        ctx=SimpleNamespace(rel=rel,tree=tree,lines=lines,add_finding=add_finding,safe_path_helpers=imported_helpers)
         for rule in RULES:
             try: rule(ctx)
             except Exception: continue
@@ -453,13 +484,19 @@ def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any])
         for dirpath,dirnames,filenames in os.walk(root):
             dirnames[:]=[d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info") and not (Path(dirpath)/d).is_symlink() and codemap._inside_root(Path(dirpath)/d,root)]
             depth=len(Path(dirpath).relative_to(root).parts)
+            if depth >= 3:
+                dirnames[:] = []
             for filename in filenames:
                 if not filename.endswith(".ini") or depth>3: continue
                 path=Path(dirpath)/filename
-                if not codemap._inside_root(path,root) or path.stat().st_size>1_000_000: continue
-                rel_ini = path.resolve().relative_to(root).as_posix()
-                if _test_file(rel_ini): continue
-                for lineno,line in enumerate(path.read_text(encoding="utf-8",errors="replace").splitlines(),1):
+                try:
+                    if not path.is_file() or not codemap._inside_root(path,root) or path.stat().st_size>1_000_000: continue
+                    rel_ini = path.resolve().relative_to(root).as_posix()
+                    if _test_file(rel_ini) or Path(rel_ini).parts[0] == "tools": continue
+                    ini_lines = path.read_text(encoding="utf-8",errors="replace").splitlines()
+                except OSError:
+                    continue
+                for lineno,line in enumerate(ini_lines,1):
                     m=re.search(r"^\s*sqlalchemy\.url\s*=\s*([^\s:]+://[^:/\s]+:([^@\s]+)@\S*)",line,re.I)
                     if m and not re.search(r"%\(|\$\{",m.group(2)) and not audit_engine._is_placeholder_secret(m.group(1)):
                         add_finding("SEC-001","CRITICAL","SECURITY","DB 접속 주소에 비밀번호 직접 포함",rel_ini,lineno,line,"DB 접속 URI의 비밀번호가 설정 파일에 평문으로 포함되어 있습니다.",FIX_EXAMPLES["SEC-001"],what=WHAT["SEC-001"])

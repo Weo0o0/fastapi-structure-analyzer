@@ -1,4 +1,4 @@
-"""test_improve_diag_rules.py — improve1 §C(진단 오탐·caveat·점수)·§D(규칙 도감·/api/rules) 회귀 테스트.
+"""진단 오탐·caveat·점수 및 규칙 도감 API 회귀 테스트.
 
 분석 대상 코드는 정적(AST·텍스트)으로만 검사하며 import하거나 실행하지 않습니다.
 """
@@ -94,12 +94,84 @@ class DiagFalsePositiveTests(unittest.TestCase):
             "tests/conftest.py": code,
             "test/helper.py": code,
             "tools/race_test.py": code,
+            "tools/secret.py": 'API_KEY = "FAKE-tool-secret-9999"\n',
+            "app/tools/secret.py": 'API_KEY = "FAKE-operational-secret-9999"\n',
             "app/test_auth.py": code,
             "app/auth_test.py": code,
             "app/settings.py": 'SECRET_KEY = "FAKE-real-secret-0000"\n',
         })
         sec1 = [f for f in res["findings"] if f["id"] == "SEC-001"]
-        self.assertEqual([f["file"] for f in sec1], ["app/settings.py"])
+        self.assertEqual([f["file"] for f in sec1], ["app/settings.py", "app/tools/secret.py"])
+
+    def test_sec010_uuid_names_only_clear_untainted_expressions(self):
+        res = self._audit_tmp({"app/paths.py": (
+            "import uuid\n"
+            "def mixed(ext: str):\n"
+            "    path = f\"{uuid.uuid4().hex}{ext}\"\n"
+            "    open(path)\n"
+            "def joined(user_dir: str):\n"
+            "    path = os.path.join(user_dir, uuid.uuid4().hex)\n"
+            "    open(path)\n"
+            "def generated():\n"
+            "    path = uuid.uuid4().hex\n"
+            "    open(path)\n"
+        )})
+        findings = [(f["func"], f["id"]) for f in res["findings"] if f["id"] == "SEC-010"]
+        self.assertEqual(findings, [("mixed", "SEC-010"), ("joined", "SEC-010")])
+
+    def test_sec010_fullmatch_guards_are_scoped_to_rejected_or_matched_paths(self):
+        res = self._audit_tmp({"app/paths.py": (
+            "import re\n"
+            "def early(name: str):\n"
+            "    if not re.fullmatch(r'[a-z]+', name):\n"
+            "        raise ValueError()\n"
+            "    open(name)\n"
+            "def unguarded(name: str):\n"
+            "    if not re.fullmatch(r'[a-z]+', name):\n"
+            "        log(name)\n"
+            "    open(name)\n"
+            "def positive(name: str):\n"
+            "    if re.fullmatch(r'[a-z]+', name):\n"
+            "        open(name)\n"
+            "    open(name)\n"
+        )})
+        findings = [(f["func"], f["line"]) for f in res["findings"] if f["id"] == "SEC-010"]
+        self.assertEqual([name for name, _ in findings], ["unguarded", "positive"])
+
+    def test_sec010_safe_helpers_are_file_local_or_explicitly_imported(self):
+        res = self._audit_tmp({
+            "app/safe_paths.py": (
+                "def guarded_path(base, name):\n"
+                "    path = (base / name).resolve()\n"
+                "    if not path.is_relative_to(base):\n"
+                "        raise ValueError()\n"
+                "    return path\n"
+            ),
+            "app/imported.py": (
+                "from app.safe_paths import guarded_path\n"
+                "def use(name: str, base):\n"
+                "    path = guarded_path(base, name)\n"
+                "    open(path)\n"
+            ),
+            "app/unrelated.py": (
+                "def guarded_path(name: str):\n"
+                "    return name\n"
+                "def use(name: str):\n"
+                "    path = guarded_path(name)\n"
+                "    open(path)\n"
+            ),
+        })
+        sec10 = [(f["file"], f["func"]) for f in res["findings"] if f["id"] == "SEC-010"]
+        self.assertEqual(sec10, [("app/unrelated.py", "use")])
+
+    def test_sec001_tool_exclusion_is_only_for_top_level_tools(self):
+        res = self._audit_tmp({
+            "tools/secret.py": 'API_KEY = "FAKE-root-tool-secret-1234"\n',
+            "app/tools/secret.py": 'API_KEY = "FAKE-app-tool-secret-1234"\n',
+            "app/tools/path.py": "def read(name: str):\n    open(name)\n",
+        })
+        self.assertEqual([f["file"] for f in res["findings"] if f["id"] == "SEC-001"], ["app/tools/secret.py"])
+        self.assertTrue(any(f["file"] == "app/tools/path.py" and f["id"] == "SEC-010" for f in res["findings"]))
 
     def test_fixture_sec003_orm_and_allowlist_excluded_but_concat_caught(self):
         res = audit_engine.run_audit(FX)
@@ -120,7 +192,7 @@ class DiagFalsePositiveTests(unittest.TestCase):
     def test_fixture_sec010_guarded_helpers_fullmatch_uuid_excluded_and_raw_caught(self):
         res = audit_engine.run_audit(FX)
         sec10 = [(f["file"], f["func"]) for f in res["findings"] if f["id"] == "SEC-010"]
-        self.assertEqual(sec10, [("app/main.py", "download_unsafe")])
+        self.assertEqual(sec10, [("app/main.py", "save_cover_safe"), ("app/main.py", "download_unsafe")])
 
     def test_fixture_db003_committing_caller_excluded_and_uncommitted_caught(self):
         res = audit_engine.run_audit(FX)

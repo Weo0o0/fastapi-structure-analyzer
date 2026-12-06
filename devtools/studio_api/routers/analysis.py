@@ -31,6 +31,7 @@ def audit(root: Path = Depends(get_root)) -> Any:
 
 @router.get("/rules", summary="규칙 도감 (전체 규칙과 현재 프로젝트 탐지 건수)")
 def rules_catalog(category: str | None = Query(None), root: Path = Depends(get_root)) -> Any:
+    """GET /api/rules — 규칙 도감."""
     return rule_catalog.build_rules_catalog(root, category=category)
 
 

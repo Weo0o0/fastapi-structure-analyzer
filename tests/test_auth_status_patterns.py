@@ -34,6 +34,10 @@ class AuthStatusPatternTests(unittest.TestCase):
         self.assertNotIn(401, [s["code"] for s in signup["status_codes"]])
         self.assertIn(204, [s["code"] for s in self.by_path[("POST", "/auth/logout")]["status_codes"]])
         self.assertEqual(rows[("GET", "/admin")]["level"], "RBAC_OR_OWNER")
+        owner = rows[("GET", "/owned/{item_id}")]
+        self.assertEqual(owner["level"], "RBAC_OR_OWNER")
+        self.assertEqual(owner["access_file"], "app/services.py")
+        self.assertEqual(owner["access_line"], 9)
 
     def test_inputs_and_status_sources(self):
         c = self.by_path[("GET", "/items")]

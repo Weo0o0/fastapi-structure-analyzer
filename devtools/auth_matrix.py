@@ -280,13 +280,14 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
             owner_fn = next((n.name for _, n in source_index.called_functions(rel, fn_node) if n.name in ("check_can_modify", "check_owner", "check_is_owner")), "권한 검사") if fn_node else "권한 검사"
             access_summary = f"로그인한 소유자 또는 관리자만 호출할 수 있습니다 · 권한 검사는 {owner_fn}에서 합니다 · 실패하면 403"
             owner_target = source_index.resolve(rel, owner_fn)
-            owner_node = source_index.funcs.get(owner_target)
+            owner_rel, owner_symbol = owner_target
+            owner_node = source_index.funcs.get((owner_rel, owner_symbol))
             if owner_node is None:
                 matches = [(file, fn) for (file, name), fn in source_index.funcs.items() if name == owner_fn]
                 if len(matches) == 1:
-                    dep_rel, owner_node = matches[0]
+                    owner_rel, owner_node = matches[0]
             if owner_node:
-                access_file, access_line = dep_rel, owner_node.lineno
+                access_file, access_line = owner_rel, owner_node.lineno
 
         counts[level] += 1
 

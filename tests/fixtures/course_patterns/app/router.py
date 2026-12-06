@@ -51,6 +51,11 @@ def update_item(item_id: int, user: CurrentUserDep):
     item_service.check_can_modify()
 
 
+@router.get("/owned/{item_id}")
+def owned_item(item_id: int):
+    item_service.check_owner()
+
+
 @router.get("/health")
 def health():
     return JSONResponse(status_code=503, content={})

@@ -133,7 +133,7 @@ def _is_test_or_tool_file(rel: str) -> bool:
     parts = Path(rel).parts
     name = Path(rel).name
     return (
-        any(p in ("tests", "test", "tools") for p in parts)
+        any(p in ("tests", "test") for p in parts)
         or name.startswith("test_")
         or name.endswith("_test.py")
         or name == "conftest.py"
@@ -280,7 +280,7 @@ def run_audit(root: Path) -> dict[str, Any]:
             continue
         raw = fp.read_text(encoding="utf-8", errors="replace")
         lines = raw.splitlines()
-        skip_sec001 = _is_test_or_tool_file(rel)
+        skip_sec001 = _is_test_or_tool_file(rel) or Path(rel).parts[0] == "tools"
 
         # 1) 클라우드 키 / 개인키 / DB 비밀번호 포함 URI 스캔
         if not skip_sec001:
@@ -338,7 +338,7 @@ def run_audit(root: Path) -> dict[str, Any]:
         pass
 
     for rel, tree, lines in parsed_files:
-        skip_sec001 = _is_test_or_tool_file(rel)
+        skip_sec001 = _is_test_or_tool_file(rel) or Path(rel).parts[0] == "tools"
 
         # 2) AST 노드 스캔 (시크릿, 안전하지 않은 기본값, SQLi, 위험 함수, CORS, 로깅)
         for node in ast.walk(tree):
@@ -481,7 +481,6 @@ def run_audit(root: Path) -> dict[str, Any]:
             if (
                 has_add_del
                 and not has_commit
-                and "test" not in rel.lower()
                 and not _is_test_or_tool_file(rel)
                 and not _has_committing_caller((rel, node.name), callers_of, funcs_with_commit)
             ):
