@@ -10,6 +10,7 @@ import csv
 import http.client
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -487,6 +488,43 @@ class DiagnosisReportUnitTests(unittest.TestCase):
             # 4) .git is a regular file (worktree)
             r4 = self._write_project({".git": "gitdir: /tmp/worktrees/demo\n"})
             self.assertIsNone(dr.read_git_commit(r4))
+
+            # 5) HEAD must not follow a link to a file outside .git.
+            external_dir = tempfile.TemporaryDirectory()
+            self.addCleanup(external_dir.cleanup)
+            external = Path(external_dir.name) / "HEAD"
+            external.write_text("abcdef0123456789abcdef0123456789abcdef01\n", encoding="ascii")
+            r5 = self._write_project({".git/HEAD": ""})
+            (r5 / ".git" / "HEAD").unlink()
+            (r5 / ".git" / "HEAD").symlink_to(external)
+            self.assertIsNone(dr.read_git_commit(r5))
+            r8 = self._write_project({
+                ".git/HEAD": "ref: refs/heads/main\n",
+                ".git/packed-refs": "abcdef0123456789abcdef0123456789abcdef01 refs/heads/main\n",
+            })
+            (r8 / ".git" / "refs" / "heads").mkdir(parents=True)
+            (r8 / ".git" / "refs" / "heads" / "main").symlink_to(external)
+            self.assertIsNone(dr.read_git_commit(r8))
+
+            # 6) Oversized metadata and FIFOs are rejected without blocking reads.
+            r6 = self._write_project({".git/HEAD": "a" * 4097})
+            self.assertIsNone(dr.read_git_commit(r6))
+            if hasattr(os, "mkfifo"):
+                r7 = self._write_project({".git/HEAD": ""})
+                (r7 / ".git" / "HEAD").unlink()
+                os.mkfifo(r7 / ".git" / "HEAD")
+                self.assertIsNone(dr.read_git_commit(r7))
+
+            # 7) A broken .git link must not fall through to a parent repository.
+            td = tempfile.TemporaryDirectory()
+            self.addCleanup(td.cleanup)
+            parent = Path(td.name)
+            (parent / ".git").mkdir()
+            (parent / ".git" / "HEAD").write_text("1234567890abcdef1234567890abcdef12345678\n", encoding="ascii")
+            child = parent / "child"
+            child.mkdir()
+            (child / ".git").symlink_to(parent / "missing-git", target_is_directory=True)
+            self.assertIsNone(dr.read_git_commit(child))
 
     def test_case12_mini_library_security_rows_and_order(self):
         dr = _report_mod()

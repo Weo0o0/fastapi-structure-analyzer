@@ -4,7 +4,9 @@ from __future__ import annotations
 import ast
 import csv
 import io
+import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -17,26 +19,51 @@ TYPES = ["입력데이터 검증 및 표현", "보안기능", "시간 및 상태
 RISK = {"CRITICAL": "높음", "HIGH": "높음", "MEDIUM": "중간", "LOW": "낮음"}
 
 
+def _read_git_file(git: Path, path: Path, limit: int) -> bytes | None:
+    try:
+        if path.is_symlink() or not path.resolve().is_relative_to(git.resolve()):
+            return None
+        info = path.stat(follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+                return None
+            value = stream.read(limit + 1)
+            return value if len(value) <= limit else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def read_git_commit(root: Path) -> str | None:
     """저장소 메타데이터를 실행 파일 없이 읽어 짧은 커밋 ID를 반환합니다."""
     current = root.resolve()
     for _ in range(6):
         git = current / ".git"
+        if git.is_symlink():
+            return None
         if git.is_dir():
-            if git.is_symlink():
-                return None
             try:
-                head = (git / "HEAD").read_text(encoding="ascii").strip()
+                head_bytes = _read_git_file(git, git / "HEAD", 4096)
+                if head_bytes is None:
+                    return None
+                head = head_bytes.decode("ascii").strip()
                 if head.startswith("ref: "):
                     ref = head[5:]
                     target = git / ref
-                    if target.resolve().is_relative_to(git.resolve()) and target.is_file():
-                        value = target.read_text(encoding="ascii").strip()
+                    value_bytes = _read_git_file(git, target, 4096)
+                    if value_bytes is None and (target.exists() or target.is_symlink()):
+                        return None
+                    if value_bytes is not None:
+                        value = value_bytes.decode("ascii").strip()
                         if re.fullmatch(r"[0-9a-fA-F]{40,64}", value):
                             return value[:7]
                     packed = git / "packed-refs"
-                    if packed.is_file():
-                        for line in packed.read_text(encoding="ascii").splitlines():
+                    packed_bytes = _read_git_file(git, packed, 1_000_000)
+                    if packed_bytes is not None:
+                        for line in packed_bytes.decode("ascii").splitlines():
                             fields = line.split()
                             if len(fields) == 2 and fields[1] == ref and re.fullmatch(r"[0-9a-fA-F]{40,64}", fields[0]):
                                 return fields[0][:7]
