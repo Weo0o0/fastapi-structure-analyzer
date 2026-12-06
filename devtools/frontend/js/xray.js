@@ -91,7 +91,7 @@ function renderTreeNodeHtml(node, isRoot, query) {
     : typeIcon("file");
   const tagHtml = node.endpoints
     ? `<span class="tree-meta-tag">API ${node.endpoints}</span>`
-    : (node.models ? `<span class="tree-meta-tag" style="color:#8dffbe;background:rgba(0,230,118,0.12);">DB ${node.models}</span>` : "");
+    : (node.models ? `<span class="tree-meta-tag">DB ${node.models}</span>` : "");
 
   return `
     <div class="tree-file-row ${isActive ? "active" : ""}" data-tree-path="${esc(node.path)}"
@@ -110,7 +110,7 @@ function renderFileTree() {
   const q = (document.getElementById("treeFilter")?.value || "").trim().toLowerCase();
   const filtered = filterTreeNode(TREE_DATA, q);
   if (!filtered || !filtered.children || !filtered.children.length) {
-    body.innerHTML = `<div style="padding:18px 8px;text-align:center;color:var(--muted);font-size:11.5px;">일치하는 파일이 없습니다.</div>`;
+    body.innerHTML = `<div class="empty-state">일치하는 파일이 없습니다.</div>`;
     return;
   }
   body.innerHTML = renderTreeNodeHtml(filtered, true, q);
@@ -143,16 +143,16 @@ async function onTreeFileClick(filePath, isPy) {
   document.getElementById("dRoleDesc").textContent = "프로젝트 설정·의존성·문서 파일입니다 (민감정보 자동 마스킹 적용).";
 
   const body = document.getElementById("drawerBody");
-  body.innerHTML = `<div style="padding:20px;text-align:center;color:var(--muted);">파일을 불러오는 중...</div>`;
+  body.innerHTML = `<div class="empty-state">파일을 불러오는 중...</div>`;
   const res = await fetch("/api/textfile?path=" + encodeURIComponent(filePath));
   const data = await res.json();
   if (data.error) {
-    body.innerHTML = `<div style="color:var(--red);padding:12px;"> ${esc(data.error)}</div>`;
+    body.innerHTML = `<div class="empty-state" style="color:var(--red);">${esc(data.error)}</div>`;
     return;
   }
   const lines = String(data.content || "").split("\n");
   body.innerHTML = `
-    <div style="font-size:11px;color:var(--muted);margin-bottom:8px;"> 비밀번호·토큰·.env 값은 자동 마스킹되어 안전하게 표시됩니다.</div>
+    <div style="font-size:var(--fs-meta);color:var(--muted);margin-bottom:var(--space-2);">비밀번호·토큰·.env 값은 자동 마스킹되어 안전하게 표시됩니다.</div>
     <div class="code-box mono">
       ${lines.map((ln, idx) => `<div class="cline"><span class="cln">${idx + 1}</span><span class="clc">${esc(ln)}</span></div>`).join("")}
     </div>
@@ -233,11 +233,11 @@ async function openXrayPicker() {
 async function openXray(filePath, funcName, line = 0) {
   stopXraySim();
   document.getElementById("xrayBg").classList.add("open");
-  document.getElementById("xrayBody").innerHTML = `<div style="text-align:center;padding:44px;color:var(--muted);"> <b>${esc(funcName)}()</b> 함수 내부 구조를 AST로 해부하는 중...</div>`;
+  document.getElementById("xrayBody").innerHTML = `<div class="empty-state"><b>${esc(funcName)}()</b> 함수 내부 구조를 불러오는 중...</div>`;
   if (!XRAY_CATALOG) await ensureXrayCatalog();
   const res = await fetch(`/api/xray?path=${encodeURIComponent(filePath)}&func=${encodeURIComponent(funcName)}&line=${encodeURIComponent(line)}`);
   const data = await res.json();
-  if (data.error) { document.getElementById("xrayBody").innerHTML = `<div style="color:var(--red);padding:24px;"> ${esc(data.error)}</div>`; return; }
+  if (data.error) { document.getElementById("xrayBody").innerHTML = `<div class="empty-state" style="color:var(--red);">${esc(data.error)}</div>`; return; }
   XRAY_DATA = data;
   XRAY_FLOW_MODE = "all";
   XRAY_SIM_IDX = 0;
@@ -257,7 +257,7 @@ function setXrayTab(tab) { stopXraySim(); XRAY_TAB = tab; document.querySelector
 function updateXrayTabBadges() {
   if (!XRAY_DATA) return;
   const counts = { flow: XRAY_DATA.flowchart.length, sim: XRAY_DATA.simulation.length, oneliner: XRAY_DATA.oneliners.length, sql: XRAY_DATA.sql_translations.length, relay: XRAY_DATA.call_relay.length };
-  const labels = { flow: "순서도", sim: "변수 변신", oneliner: "한 줄 해부", sql: "ORM → SQL", relay: "호출 릴레이" };
+  const labels = { flow: "실행 순서", sim: "값이 바뀌는 과정", oneliner: "한 줄씩 읽기", sql: "DB 질문으로 번역", relay: "이 함수가 부르는 함수" };
   document.querySelectorAll(".xtab").forEach(b => {
     const k = b.dataset.xtab;
     b.textContent = counts[k] > 0 ? `${labels[k]} (${counts[k]})` : labels[k];
@@ -271,12 +271,14 @@ function renderXrayTab() {
   if (XRAY_TAB === "flow") {
     const nodes = XRAY_DATA.flowchart;
     body.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-        <div style="font-size:12px;color:var(--muted);">함수 내부의 분기·DB작업·반환 흐름을 시각화했습니다. 클릭 시 원본 줄로 이동합니다.</div>
+      <div class="sec-head" style="margin-bottom:var(--space-3);">
+        <div>
+          <div class="sec-head-desc">함수 내부의 분기·DB 작업·반환 흐름을 순서대로 보여 줍니다. 항목을 클릭하면 원본 줄로 이동합니다.</div>
+        </div>
         <div class="seg-toggle">
           <button class="seg-btn ${XRAY_FLOW_MODE === 'all' ? 'active' : ''}" onclick="setFlowMode('all')">전체 흐름</button>
-          <button class="seg-btn ${XRAY_FLOW_MODE === 'happy' ? 'active' : ''}" onclick="setFlowMode('happy')"> 정상 성공 길</button>
-          <button class="seg-btn ${XRAY_FLOW_MODE === 'error' ? 'active' : ''}" onclick="setFlowMode('error')"> 에러 탈출 길</button>
+          <button class="seg-btn ${XRAY_FLOW_MODE === 'happy' ? 'active' : ''}" onclick="setFlowMode('happy')">정상 성공 길</button>
+          <button class="seg-btn ${XRAY_FLOW_MODE === 'error' ? 'active' : ''}" onclick="setFlowMode('error')">에러 탈출 길</button>
         </div>
       </div>
       <div class="flow-wrap">
@@ -289,7 +291,7 @@ function renderXrayTab() {
                 <strong class="flow-title">${esc(stripEmoji(n.title))}</strong>
                 <span class="flow-line mono">L${n.line}</span>
               </div>
-              <div style="font-size:12px;color:var(--muted);margin-top:4px;">${esc(n.detail)}</div>
+              <div style="font-size:var(--fs-desc);color:var(--muted);margin-top:var(--space-1);">${esc(n.detail)}</div>
               <pre class="flow-code mono">${esc(n.code)}</pre>
               ${n.yes_label ? `<div class="branch-pills"><span class="branch-pill">${esc(n.yes_label)}</span><span class="branch-pill">${esc(n.no_label)}</span></div>` : ""}
             </div>`;
@@ -300,39 +302,39 @@ function renderXrayTab() {
 
   if (XRAY_TAB === "sim") {
     const steps = XRAY_DATA.simulation;
-    if (!steps.length) { body.innerHTML = `<div style="color:var(--muted);text-align:center;padding:30px;">시뮬레이션할 실행 단계가 없습니다.</div>`; return; }
+    if (!steps.length) { body.innerHTML = `<div class="empty-state">시뮬레이션할 실행 단계가 없습니다.</div>`; return; }
     const cur = steps[Math.min(XRAY_SIM_IDX, steps.length - 1)];
     body.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-        <div style="display:flex;gap:6px;align-items:center;">
-          <button class="btn" onclick="stepXraySim(-1)" ${XRAY_SIM_IDX <= 0 ? "disabled" : ""}>◀ 이전</button>
-          <button class="btn btn-neon" onclick="stepXraySim(1)" ${XRAY_SIM_IDX >= steps.length - 1 ? "disabled" : ""}>▶ 다음 단계</button>
-          <button class="btn btn-gold" onclick="togglePlayXraySim()">${XRAY_SIM_TIMER ? "⏸ 일시정지" : "⏩ 자동 재생"}</button>
-          <span style="font-size:12px;color:var(--muted);margin-left:6px;">단계 <b style="color:#fff;">${XRAY_SIM_IDX + 1}</b> / ${steps.length}</span>
+      <div class="sec-head" style="margin-bottom:var(--space-3);">
+        <div style="display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;">
+          <button class="btn btn-ghost" onclick="stepXraySim(-1)" ${XRAY_SIM_IDX <= 0 ? "disabled" : ""}>이전</button>
+          <button class="btn btn-ghost" onclick="stepXraySim(1)" ${XRAY_SIM_IDX >= steps.length - 1 ? "disabled" : ""}>다음 단계</button>
+          <button class="btn btn-ghost" onclick="togglePlayXraySim()">${XRAY_SIM_TIMER ? "일시정지" : "자동 재생"}</button>
+          <span style="font-size:var(--fs-desc);color:var(--muted);margin-left:var(--space-1);">단계 <b style="color:var(--text);font-weight:600;">${XRAY_SIM_IDX + 1}</b> / ${steps.length}</span>
         </div>
-        <span style="font-size:11.5px;color:#ffe57f;"> 노란 테두리 = 방금 값이 변한 변수</span>
+        <span style="font-size:var(--fs-desc);color:var(--gold);">강조 테두리 = 방금 값이 바뀐 변수</span>
       </div>
       <div class="sim-banner">
-        <strong style="font-size:13.5px;color:#fff;">${esc(cur.title)}</strong>
-        <div style="font-size:12px;color:#d8e8ff;margin-top:4px;line-height:1.5;">${esc(cur.explanation)}</div>
+        <strong style="font-size:var(--fs-body);font-weight:600;color:var(--text);">${esc(cur.title)}</strong>
+        <div style="font-size:var(--fs-desc);color:var(--muted);margin-top:var(--space-1);line-height:1.55;">${esc(cur.explanation)}</div>
       </div>
       <div class="sim-grid">
         <div>
-          <div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:6px;"> 현재 실행 줄 (L${cur.line})</div>
+          <div style="font-size:var(--fs-desc);font-weight:600;color:var(--muted);margin-bottom:var(--space-2);">현재 실행 줄 (L${cur.line})</div>
           <div class="code-box mono" style="max-height:420px;">
             ${XRAY_DATA.source_lines.map(sl => `<div class="cline ${sl.no === cur.line ? "hl" : ""}"><span class="cln">${sl.no}</span><span class="clc">${esc(sl.text)}</span></div>`).join("")}
           </div>
         </div>
         <div>
-          <div style="font-size:12px;font-weight:800;color:var(--muted);margin-bottom:6px;"> 파이썬 메모리 상자</div>
+          <div style="font-size:var(--fs-desc);font-weight:600;color:var(--muted);margin-bottom:var(--space-2);">파이썬 메모리 상자</div>
           ${cur.memory.map(m => `
             <div class="mem-box ${m.changed ? "changed" : ""}">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                <strong class="mono" style="color:${m.changed ? "var(--gold)" : "var(--cyan)"};font-size:13px;">${esc(m.name)}</strong>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);">
+                <strong class="mono" style="color:${m.changed ? "var(--gold)" : "var(--accent)"};font-size:var(--fs-body);font-weight:600;">${esc(m.name)}</strong>
                 <span class="mini-chip">${esc(m.type)}</span>
               </div>
-              <div class="mono" style="font-size:11.5px;color:#fff;margin-top:5px;word-break:break-all;">${esc(m.value)}</div>
-              <div style="font-size:11px;color:#9fb2cc;margin-top:4px;">${esc(m.note)}</div>
+              <div class="mono text-path" style="font-size:var(--fs-desc);color:var(--text);margin-top:var(--space-1);">${esc(m.value)}</div>
+              <div style="font-size:var(--fs-meta);color:var(--muted);margin-top:var(--space-1);">${esc(m.note)}</div>
             </div>`).join("")}
         </div>
       </div>`;
@@ -341,20 +343,20 @@ function renderXrayTab() {
 
   if (XRAY_TAB === "oneliner") {
     const list = XRAY_DATA.oneliners;
-    if (!list.length) { body.innerHTML = `<div style="text-align:center;padding:38px;color:var(--muted);">이 함수는 압축 문법 없이 이미 직관적으로 작성되어 있습니다.</div>`; return; }
+    if (!list.length) { body.innerHTML = `<div class="empty-state">이 함수는 압축 문법 없이 이미 직관적으로 작성되어 있습니다.</div>`; return; }
     body.innerHTML = list.map(it => `
       <div class="dissect-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-          <strong style="font-size:13.5px;color:#fff;"> ${esc(it.title)}</strong>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);margin-bottom:var(--space-2);">
+          <strong style="font-size:var(--fs-body);font-weight:600;color:var(--text);">${esc(it.title)}</strong>
           <span class="line-jump mono" onclick="closeXray(); jumpCode('${esc(XRAY_DATA.meta.file)}', ${it.line});">${it.line}번 줄로 이동</span>
         </div>
-        <div style="font-size:12px;color:#d6e4f5;margin-bottom:8px;">${esc(it.summary)}</div>
-        <div style="background:#080c12;border-radius:8px;padding:8px 10px;font-size:11.5px;color:#b8c7dc;line-height:1.6;">
+        <div style="font-size:var(--fs-desc);color:var(--muted);margin-bottom:var(--space-2);">${esc(it.summary)}</div>
+        <div class="dissect-breakdown">
           ${it.breakdown.map(b => `<div>${esc(b)}</div>`).join("")}
         </div>
         <div class="compare-2col">
-          <div><div style="font-size:11px;color:#ffab91;font-weight:700;margin-bottom:4px;">원래 압축된 한 줄</div><pre class="mini-pre mono">${esc(it.original)}</pre></div>
-          <div><div style="font-size:11px;color:#69f0ae;font-weight:700;margin-bottom:4px;">초보자용 풀어쓴 쉬운 코드</div><pre class="mini-pre mono">${esc(it.expanded)}</pre></div>
+          <div><div style="font-size:var(--fs-meta);color:var(--orange);font-weight:600;margin-bottom:var(--space-1);">원래 압축된 한 줄</div><pre class="mini-pre mono">${esc(it.original)}</pre></div>
+          <div><div style="font-size:var(--fs-meta);color:var(--green);font-weight:600;margin-bottom:var(--space-1);">풀어 쓴 코드</div><pre class="mini-pre mono">${esc(it.expanded)}</pre></div>
         </div>
       </div>`).join("");
     return;
@@ -362,16 +364,16 @@ function renderXrayTab() {
 
   if (XRAY_TAB === "sql") {
     const list = XRAY_DATA.sql_translations;
-    if (!list.length) { body.innerHTML = `<div style="text-align:center;padding:38px;color:var(--muted);">이 함수 안에는 직접적인 SQLAlchemy ORM 쿼리가 없습니다. ⑤ 호출 릴레이 뷰에서 내부 호출 함수를 확인해 보세요.</div>`; return; }
+    if (!list.length) { body.innerHTML = `<div class="empty-state">이 함수 안에는 직접적인 SQLAlchemy ORM 쿼리가 없습니다. 이 함수가 부르는 함수 탭에서 내부 호출 함수를 확인해 보세요.</div>`; return; }
     body.innerHTML = list.map(it => `
       <div class="dissect-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
-          <div style="display:flex;align-items:center;gap:7px;"><span class="sql-badge ${esc(it.op)}">${esc(it.op)}</span><strong style="font-size:12.5px;color:#fff;">${esc(it.meaning)}</strong></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);margin-bottom:var(--space-2);">
+          <div style="display:flex;align-items:center;gap:var(--space-2);"><span class="sql-badge ${esc(it.op)}">${esc(it.op)}</span><strong style="font-size:var(--fs-body);font-weight:600;color:var(--text);">${esc(it.meaning)}</strong></div>
           <span class="line-jump mono" onclick="closeXray(); jumpCode('${esc(XRAY_DATA.meta.file)}', ${it.line});">L${it.line}</span>
         </div>
         <div class="compare-2col">
-          <div><div style="font-size:11px;color:var(--cyan);font-weight:700;margin-bottom:4px;"> 파이썬 ORM 코드</div><pre class="mini-pre mono">${esc(it.orm)}</pre></div>
-          <div><div style="font-size:11px;color:var(--green);font-weight:700;margin-bottom:4px;"> 실제 DB SQL</div><pre class="mini-pre mono" style="color:#8dffbe;">${esc(it.sql)}</pre></div>
+          <div><div style="font-size:var(--fs-meta);color:var(--accent);font-weight:600;margin-bottom:var(--space-1);">파이썬 ORM 코드</div><pre class="mini-pre mono">${esc(it.orm)}</pre></div>
+          <div><div style="font-size:var(--fs-meta);color:var(--green);font-weight:600;margin-bottom:var(--space-1);">실제 DB SQL</div><pre class="mini-pre mono" style="color:var(--green);">${esc(it.sql)}</pre></div>
         </div>
       </div>`).join("");
     return;
@@ -379,21 +381,21 @@ function renderXrayTab() {
 
   if (XRAY_TAB === "relay") {
     const list = XRAY_DATA.call_relay;
-    if (!list.length) { body.innerHTML = `<div style="text-align:center;padding:38px;color:var(--muted);">이 함수는 다른 내부 프로젝트 함수를 호출하지 않고 스스로 마무리합니다.</div>`; return; }
+    if (!list.length) { body.innerHTML = `<div class="empty-state">이 함수는 다른 내부 프로젝트 함수를 호출하지 않고 스스로 마무리합니다.</div>`; return; }
     body.innerHTML = list.map((it, idx) => `
       <div class="relay-acc ${idx === 0 ? "open" : ""}" id="relAcc${idx}">
         <div class="relay-head" onclick="document.getElementById('relAcc${idx}').classList.toggle('open')">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
             <span class="role-pill" style="--node-color:${esc(it.color)};">${esc(it.role_label)}</span>
-            <strong class="mono" style="color:#fff;font-size:13px;">${esc(it.name)}()</strong>
-            <span class="mono" style="font-size:11px;color:var(--muted);">${esc(it.file)}:${it.line} (L${it.call_line}에서 호출)</span>
+            <strong class="mono" style="color:var(--text);font-size:var(--fs-body);font-weight:600;">${esc(it.name)}()</strong>
+            <span class="mono" style="font-size:var(--fs-meta);color:var(--muted);">${esc(it.file)}:${it.line} (L${it.call_line}에서 호출)</span>
           </div>
-          <button class="btn btn-xray" style="padding:3px 8px;font-size:11px;" onclick="event.stopPropagation(); openXray('${esc(it.file)}', '${esc(it.name)}', ${it.line});"> 이 함수 해부</button>
+          <button class="btn btn-ghost" style="padding:var(--space-1) var(--space-2);font-size:var(--fs-meta);" onclick="event.stopPropagation(); openXray('${esc(it.file)}', '${esc(it.name)}', ${it.line});">이 함수 해부</button>
         </div>
         <div class="relay-body">
-          <div style="font-size:12px;color:#cbd5e1;margin-bottom:7px;">${esc(it.doc)}</div>
+          <div style="font-size:var(--fs-desc);color:var(--muted);margin-bottom:var(--space-2);">${esc(it.doc)}</div>
           <pre class="mini-pre mono">${esc(it.code)}</pre>
-          ${it.sub_calls.length ? `<div style="margin-top:8px;font-size:11.5px;color:var(--muted);">↪ 추가 호출: ${it.sub_calls.map(sc => `<span class="xray-chip mono" onclick="openXray('${esc(sc.file)}', '${esc(sc.name)}', ${sc.line})">${esc(sc.name)}()</span>`).join("")}</div>` : ""}
+          ${it.sub_calls.length ? `<div style="margin-top:var(--space-2);font-size:var(--fs-desc);color:var(--muted);">추가 호출: ${it.sub_calls.map(sc => `<span class="xray-chip mono" onclick="openXray('${esc(sc.file)}', '${esc(sc.name)}', ${sc.line})">${esc(sc.name)}()</span>`).join("")}</div>` : ""}
         </div>
       </div>`).join("");
   }
@@ -425,8 +427,8 @@ function injectDrawerXrayBar() {
   if (!funcs.length) return;
   const bar = document.createElement("div");
   bar.className = "xray-quick-bar";
-  bar.innerHTML = `<div style="font-size:11.5px;font-weight:800;color:var(--cyan);"> 함수 원리 해부실 바로 열기</div>
-    <div>${funcs.map(it => `<span class="xray-chip mono" onclick="openXray('${esc(f.path)}', '${esc(it.name)}', ${it.line})"> ${esc(it.label)}</span>`).join("")}</div>`;
+  bar.innerHTML = `<div style="font-size:var(--fs-desc);font-weight:600;color:var(--text);">함수 해부실 바로 열기</div>
+    <div>${funcs.map(it => `<span class="xray-chip mono" onclick="openXray('${esc(f.path)}', '${esc(it.name)}', ${it.line})">${esc(it.label)}</span>`).join("")}</div>`;
   body.insertBefore(bar, body.firstChild);
 }
 
