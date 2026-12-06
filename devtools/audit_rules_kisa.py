@@ -37,6 +37,19 @@ FIX = {
     "SEC-017": "응답에는 일반 오류 문구와 request_id만 넣고 상세 오류는 서버 로그에 남기세요.",
     "SEC-019": "신뢰하는 프록시가 설정한 주소만 사용하고 앱에서는 검증된 `request.client.host`를 기준으로 삼으세요.",
 }
+FIX_EXAMPLES = {
+    "SEC-001": FIX["SEC-001"] + '\nSECRET_KEY = os.environ["SECRET_KEY"]',
+    "SEC-003": '바인딩으로 값을 전달하고, 정렬 컬럼은 허용 목록에서 고르세요.\nstmt = text("SELECT * FROM items WHERE title = :q")\ndb.execute(stmt, {"q": value})',
+    "SEC-010": '기준 폴더 밖으로 나가는 경로를 거부하세요.\npath = (BASE / name).resolve()\nif not path.is_relative_to(BASE.resolve()): raise HTTPException(404)',
+    "SEC-011": 'HTML에 넣기 전 사용자 입력을 이스케이프하세요.\nreturn HTMLResponse(html.escape(name))',
+    "SEC-012": '확장자·크기·파일 시그니처를 확인하고 서버가 저장 이름을 정하세요.\nif len(data) > MAX_SIZE: raise HTTPException(413)\nif not data.startswith(b"FAKE-PNG-SIGNATURE"): raise HTTPException(400)',
+    "SEC-013": '셸 문자열을 만들지 말고 명령과 인자를 분리해 전달하세요.\nsubprocess.run(["ping", "-c", "1", host], check=True)',
+    "SEC-014": '조회 조건에 소유자를 포함하고, 결과가 없으면 404를 반환하세요.\ndoc = db.query(Document).filter_by(id=doc_id, owner_id=user.id).first()\nif doc is None: raise HTTPException(404)',
+    "SEC-015": '사용자별 임의 솔트를 만들어 느린 비밀번호 해시와 함께 저장하세요.\ndigest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)',
+    "SEC-016": '시도 횟수를 제한하고 초과하면 재시도 대기 시간을 응답하세요.\nif attempts >= 5: raise HTTPException(429, headers={"Retry-After": "60"})',
+    "SEC-017": '응답에는 일반 문구만 보내고 상세 오류는 로그에 남기세요.\nreturn {"message": "요청을 처리하지 못했습니다.", "request_id": request_id}',
+    "SEC-019": '클라이언트가 보낸 헤더 대신 신뢰된 요청 정보를 사용하세요.\nclient_ip = request.client.host',
+}
 
 
 def names_in(node: ast.AST) -> set[str]:
@@ -111,8 +124,8 @@ def _call_name(node: ast.Call) -> str:
     return _text(node.func)
 
 
-def _emit(ctx: Any, rid: str, severity: str, title: str, line: int, risk: str, func: str | None = None):
-    ctx.add_finding(rid, severity, "SECURITY", title, ctx.rel, line, ctx.lines[line - 1] if 0 < line <= len(ctx.lines) else "", risk, FIX[rid], what=WHAT[rid])
+def _emit(ctx: Any, rid: str, severity: str, title: str, line: int, risk: str, func: str | None = None, fix: str | None = None):
+    ctx.add_finding(rid, severity, "SECURITY", title, ctx.rel, line, ctx.lines[line - 1] if 0 < line <= len(ctx.lines) else "", risk, fix or FIX_EXAMPLES[rid], what=WHAT[rid])
 
 
 def _rule_sql(ctx: Any) -> None:
@@ -151,12 +164,12 @@ def _rule_sql(ctx: Any) -> None:
                     safe |= isinstance(v, ast.Name) and (v.id in constants or v.id in literals)
                     if not safe: unsafe_f = True
             if direct and unsafe_f:
-                _emit(ctx, "SEC-003", "CRITICAL", "SQL 삽입 의심 — 문자열을 직접 결합합니다", n.lineno, "사용자 입력이 SQL 구조를 바꿀 수 있습니다.")
+                _emit(ctx, "SEC-003", "CRITICAL", "SQL 삽입 의심 — 문자열을 직접 결합합니다", n.lineno, "사용자 입력이 SQL 구조를 바꿀 수 있습니다.", fix=FIX["SEC-003"])
             elif name in ("execute", "text", "raw", "exec_driver_sql") and isinstance(arg, ast.Name) and arg.id in dynamic_vars:
-                _emit(ctx, "SEC-003", "HIGH", f"SQL 삽입 의심 — 문자열로 만든 SQL을 변수로 넘깁니다 ({fn.name})", n.lineno, "문자열로 조립한 SQL은 입력값에 따라 쿼리 구조가 바뀔 수 있습니다.")
+                _emit(ctx, "SEC-003", "HIGH", f"SQL 삽입 의심 — 문자열로 만든 SQL을 변수로 넘깁니다 ({fn.name})", n.lineno, "문자열로 조립한 SQL은 입력값에 따라 쿼리 구조가 바뀔 수 있습니다.", fix=FIX_EXAMPLES["SEC-003"])
             elif name == "text" and _expr_tainted(arg, tainted):
                 if not (isinstance(arg, ast.JoinedStr) and _is_allowlisted_fstring(arg, allowed, constants, literals)):
-                    _emit(ctx, "SEC-003", "HIGH", "SQL 삽입 의심 — 입력값을 text()에 그대로 넘깁니다", n.lineno, "사용자 입력이 SQL 구문으로 해석될 수 있습니다.")
+                    _emit(ctx, "SEC-003", "HIGH", "SQL 삽입 의심 — 입력값을 text()에 그대로 넘깁니다", n.lineno, "사용자 입력이 SQL 구문으로 해석될 수 있습니다.", fix=FIX_EXAMPLES["SEC-003"])
 
 
 def _is_allowlisted_fstring(node: ast.JoinedStr, allowed: set[str], constants: set[str], literals: set[str]) -> bool:
@@ -169,12 +182,12 @@ def _rule_secret(ctx: Any) -> None:
         if isinstance(n, ast.Call) and _call_name(n).split(".")[-1] in ("encode", "decode") and "jwt" in _call_name(n).lower() and len(n.args) > 1:
             key=n.args[1]
             if isinstance(key,ast.Constant) and isinstance(key.value,str) and key.value.strip():
-                _emit(ctx,"SEC-001","CRITICAL","JWT 서명 키가 코드에 그대로 적혀 있습니다",n.lineno,"코드의 서명 키가 유출되면 공격자가 유효한 토큰을 만들 수 있습니다.")
+                _emit(ctx,"SEC-001","CRITICAL","JWT 서명 키가 코드에 그대로 적혀 있습니다",n.lineno,"코드의 서명 키가 유출되면 공격자가 유효한 토큰을 만들 수 있습니다.",fix=FIX_EXAMPLES["SEC-001"])
     for node in ctx.tree.body:
         if not isinstance(node,ast.ClassDef) or not any("BaseSettings" in _text(b) for b in node.bases): continue
         for item in node.body:
             if isinstance(item,ast.AnnAssign) and isinstance(item.target,ast.Name) and re.search(r"password|passwd|pwd|secret|api_?key|jwt_?secret|private_?key|access_?key|client_?secret",item.target.id,re.I) and isinstance(item.value,ast.Constant) and isinstance(item.value.value,str) and item.value.value.strip() and len(item.value.value.strip())>=4 and item.value.value.strip().lower() not in ("none","null","true","false","changeme_example","[masked]") and not item.value.value.strip().lower().startswith(("your_","example")):
-                _emit(ctx,"SEC-001","CRITICAL",f"민감 시크릿 하드코딩 ({item.target.id})",item.lineno,"설정 클래스의 기본 시크릿이 소스에 포함되어 유출될 수 있습니다.")
+                _emit(ctx,"SEC-001","CRITICAL",f"민감 시크릿 하드코딩 ({item.target.id})",item.lineno,"설정 클래스의 기본 시크릿이 소스에 포함되어 유출될 수 있습니다.",fix=FIX_EXAMPLES["SEC-001"])
 
 
 def _rule_path(ctx: Any) -> None:
@@ -259,7 +272,7 @@ def _rule_auth(root: Path, proj: dict[str,Any], add: Callable[...,Any]) -> None:
     for ep in matrix:
         path=ep.get("full_path",""); method=ep.get("method",""); fn=ep.get("func_name","")
         if method in ("GET","PUT","PATCH","DELETE") and "{" in path and (ep.get("level")=="AUTH_REQUIRED" or 401 in ep.get("error_codes",[])) and not ep.get("has_owner_guard") and not ep.get("role_deps"):
-            add("SEC-014","HIGH","SECURITY",f'부적절한 인가 의심 — 로그인만 확인하고 "내 것인지"는 확인하지 않습니다 ({fn})',ep["file"],ep["line"],f"def {fn}","인증만으로는 사용자가 요청한 자료의 소유권이 보장되지 않습니다.",FIX["SEC-014"],what=WHAT["SEC-014"])
+            add("SEC-014","HIGH","SECURITY",f'부적절한 인가 의심 — 로그인만 확인하고 "내 것인지"는 확인하지 않습니다 ({fn})',ep["file"],ep["line"],f"def {fn}","인증만으로는 사용자가 요청한 자료의 소유권이 보장되지 않습니다.",FIX_EXAMPLES["SEC-014"],what=WHAT["SEC-014"])
     for rel,tree,lines in _parse_project(root,proj):
         for fn in _functions(tree):
             src=ast.get_source_segment("\n".join(lines),fn) or ""
@@ -379,5 +392,5 @@ def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any])
                 for lineno,line in enumerate(path.read_text(encoding="utf-8",errors="replace").splitlines(),1):
                     m=re.search(r"^\s*sqlalchemy\.url\s*=\s*[^\s:]+://[^:/\s]+:([^@\s]+)@",line,re.I)
                     if m and not re.search(r"%\(|\$\{",m.group(1)):
-                        add_finding("SEC-001","CRITICAL","SECURITY","DB 접속 주소에 비밀번호 직접 포함","alembic.ini",lineno,line,"DB 접속 URI의 비밀번호가 설정 파일에 평문으로 포함되어 있습니다.","접속 주소를 환경변수에서 읽고 설정 파일에는 보간 키만 두세요.")
+                        add_finding("SEC-001","CRITICAL","SECURITY","DB 접속 주소에 비밀번호 직접 포함","alembic.ini",lineno,line,"DB 접속 URI의 비밀번호가 설정 파일에 평문으로 포함되어 있습니다.",FIX_EXAMPLES["SEC-001"],what=WHAT["SEC-001"])
     except Exception: pass
