@@ -34,7 +34,7 @@ document.addEventListener("input", (e) => {
 
 document.addEventListener("keydown", (e) => {
   const ruleHead = e.target.closest("[data-rule-toggle]");
-  if (ruleHead && (e.key === "Enter" || e.key === " ")) {
+  if (ruleHead && !e.target.closest(".lesson-chip") && (e.key === "Enter" || e.key === " ")) {
     e.preventDefault();
     toggleRule(ruleHead.dataset.ruleToggle);
     return;

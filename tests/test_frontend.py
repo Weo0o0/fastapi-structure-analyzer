@@ -876,6 +876,10 @@ class UiPolishAuditTests(unittest.TestCase):
         cls.report = cls.js.split("function renderAuditReport(", 1)[1].split("async function copyAuditReportMd", 1)[0]
         cls.top = cls.js.split('document.addEventListener("keydown", (e) => {', 1)[1].split("function closeStudioModal", 1)[0]
 
+    def test_rule_row_keyboard_skips_lesson_link(self):
+        head = self.top.split("if (ruleHead", 1)[1].split("{", 1)[0]
+        self.assertIn('.lesson-chip', head)
+
     def test_report_table_keep_all_and_nowrap_columns(self):
         day6 = self.css.split("/* day6:start */", 1)[1].split("/* day6:end */", 1)[0]
         self.assertIn("keep-all", day6)
