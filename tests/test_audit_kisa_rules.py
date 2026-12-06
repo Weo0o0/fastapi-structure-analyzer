@@ -705,6 +705,19 @@ class KisaRuleTests(unittest.TestCase):
                 self.assertEqual(f["verdict"], "suspected")
             if f["id"] in NEW_IDS:
                 self.assertTrue(f["what"].strip(), f["id"])
+        sql_high = [f for f in res["findings"] if f["id"] == "SEC-003" and f["severity"] == "HIGH"]
+        self.assertTrue(sql_high)
+        for finding in sql_high:
+            self.assertTrue(finding["what"].strip())
+        extension_titles = ("JWT 서명 키가", "민감 시크릿 하드코딩", "DB 접속 주소")
+        fix_examples = [f for f in res["findings"] if f["id"] in NEW_IDS and f["id"] != "SEC-003"]
+        fix_examples += sql_high
+        fix_examples += [f for f in res["findings"] if f["id"] == "SEC-001" and f["title"].startswith(extension_titles)]
+        for finding in fix_examples:
+            explanation, separator, code = finding["fix"].partition("\n")
+            self.assertTrue(explanation.strip(), finding["id"])
+            self.assertTrue(separator and code.strip(), finding["id"])
+            self.assertLessEqual(len(code.splitlines()), 2, finding["id"])
 
     def test_case23_top_level_shape(self):
         res = self.everything()

@@ -297,14 +297,20 @@ class Day5UiStringTests(unittest.TestCase):
         cls.css = (REPO / "devtools/frontend/css/studio.css").read_text(encoding="utf-8")
         cls.js = (REPO / "devtools/frontend/js/studio.js").read_text(encoding="utf-8")
         cls.audit = cls.js.split("function renderAudit()", 1)[1].split("/* ================== 내장 API 샌드박스", 1)[0]
-        cls.day5_css = cls.css.split("/* day5:start */", 1)[1].split("/* day5:end */", 1)[0]
+        cls.day5_css = "\n".join(re.findall(r"/\* day5:start \*/(.*?)/\* day5:end \*/", cls.css, re.S))
 
     def test_case28_renderAudit_uses_what_lesson_verdict_and_esc(self):
         for token in ("it.what", "it.lesson", "it.verdict", "by_lesson", "suspected", "esc("):
             self.assertIn(token, self.audit)
         for token in ("무엇인가요?", "왜 위험한가요?", "어떻게 고치나요?", 'data-jump="${esc(it.file)}"', "lessonChip(it.lesson)"):
             self.assertIn(token, self.audit)
+        self.assertIn('String(it.fix || "").split("\\n")', self.audit)
+        self.assertIn('<pre class="mini-pre mono">${esc(fixCode)}</pre>', self.audit)
         self.assertNotRegex(self.audit, r"onclick\s*=\s*['\"][^'\"]*esc\(")
+
+    def test_low_severity_uses_muted_token(self):
+        self.assertIn(".sev-LOW { color: var(--muted); border-color: var(--muted); }", self.day5_css)
+        self.assertIn(".sev-text.sev-LOW { color: var(--muted); }", self.day5_css)
 
     def test_u1_day5_css_has_no_hex_literals(self):
         self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", self.day5_css))
