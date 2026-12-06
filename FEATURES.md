@@ -57,7 +57,7 @@
 | 24 | 🖥️ 통합 서버 | 127.0.0.1 전용 FastAPI+uvicorn 서버(기본) 또는 표준 라이브러리 http.server(`--legacy`). 경로 탈출 차단, Host+포트 확인(403), POST는 JSON만(415), 잘못된 값 422(한국어 `error`), `/static/` 안전 제공, `/docs`(Swagger UI) | `studio_api.create_app`, `studio_api.security.LocalOnlyGuard`, 라우터 `studio_api/routers/{pages,project,xray,glossary,analysis,trace,sandbox,live_errors}.py`, `studio_legacy.build_studio_server`, `local_guard.host_header_ok`, `frontend_loader.read_static` | 🆕 v3 |
 | 25 | 🧾 터미널 요약 / 단독 실행 | `codemap.py --cli` 텍스트 요약, `codemap.py`(지도 단계)·`codemap_xray.py`(+트리·해부실 단계) 단독 서버 | `codemap.print_cli_summary`, `build_server`/`run_server`, `codemap_xray.build_enhanced_server` | ✅🆕 단독 서버도 Host+포트 검사, 같은 index.html의 단계별 화면 사용 |
 
-총 **33개** 기능(기존 25개 + 4~6일차 추가 8개).
+기존 기능 목록은 유지하고, 4~6일차에 추가된 항목은 아래에 덧붙였습니다.
 
 ## 6. 엔드포인트 → 라우터 파일 (v3)
 
