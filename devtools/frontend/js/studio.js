@@ -1,6 +1,12 @@
 // js/studio.js — 스튜디오 기능 (xray.js 위에 덧씌움: 추적·진단·샌드박스·에러 점멸)
 // 전역 함수/변수를 공유합니다. index.html에서 map.js → xray.js → studio.js 순서로 불러와야 합니다.
 document.addEventListener("click", (e) => {
+  const aTab = e.target.closest("#auditBg .stab[data-atab]");
+  if (aTab) { loadAuditTab(aTab.dataset.atab); return; }
+  const rScope = e.target.closest("[data-report-scope]");
+  if (rScope) { setAuditReportScope(rScope.dataset.reportScope); return; }
+  const rCopy = e.target.closest("[data-report-copy]");
+  if (rCopy) { copyAuditReportMd(); return; }
   const auditBtn = e.target.closest("[data-audit-cat],[data-audit-sev],[data-audit-lesson]");
   if (auditBtn) {
     if (auditBtn.dataset.auditCat) setAuditFilter(auditBtn.dataset.auditCat);
@@ -575,11 +581,30 @@ let AUDIT_DATA = null;
 let AUDIT_FILTER = "ALL";
 let AUDIT_SEV = "ALL";
 let AUDIT_LESSON = "ALL";
-function openAudit() { document.getElementById("auditBg").classList.add("open"); loadAudit(); }
-async function loadAudit() {
-  document.getElementById("auditBody").innerHTML = `<div style="text-align:center;padding:36px;color:var(--muted);">정밀 진단 중...</div>`;
-  const res = await fetch("/api/audit");
-  AUDIT_DATA = await res.json();
+let AUDIT_TAB = "findings";
+let AUDIT_REPORT_SCOPE = "security";
+let AUDIT_REPORT_CACHE = {};
+
+function openAudit(tab = "findings") { document.getElementById("auditBg").classList.add("open"); loadAudit(tab); }
+function loadAuditTab(tab) {
+  AUDIT_TAB = tab;
+  document.querySelectorAll("#auditBg .stab[data-atab]").forEach(b => b.classList.toggle("active", b.dataset.atab === tab));
+  if (tab === "report") { loadAuditReport(); return; }
+  if (!AUDIT_DATA) { loadAudit("findings"); return; }
+  renderAudit();
+}
+async function loadAudit(tab = AUDIT_TAB) {
+  AUDIT_TAB = tab;
+  document.querySelectorAll("#auditBg .stab[data-atab]").forEach(b => b.classList.toggle("active", b.dataset.atab === tab));
+  const body = document.getElementById("auditBody");
+  body.innerHTML = `<div style="text-align:center;padding:36px;color:var(--muted);">정밀 진단 중...</div>`;
+  try {
+    const res = await fetch("/api/audit");
+    AUDIT_DATA = await res.json();
+  } catch (e) {
+    AUDIT_DATA = { error: "진단 결과를 불러오지 못했습니다." };
+  }
+  if (AUDIT_TAB === "report") { loadAuditReport(); return; }
   renderAudit();
 }
 function setAuditFilter(cat) { AUDIT_FILTER = cat; renderAudit(); }
@@ -662,6 +687,77 @@ function renderAudit() {
       </div>`;
     }).join("") : `<div class="sec-box" style="text-align:center;padding:24px;color:var(--muted);">선택한 조건에 해당하는 진단이 없습니다.</div>`}
   `;
+}
+
+function setAuditReportScope(scope) { AUDIT_REPORT_SCOPE = scope; loadAuditReport(true); }
+async function loadAuditReport(force = false) {
+  const body = document.getElementById("auditBody");
+  const scope = AUDIT_REPORT_SCOPE;
+  body.innerHTML = `<div style="text-align:center;padding:36px;color:var(--muted);">진단·조치 결과표를 불러오는 중...</div>`;
+  if (force) delete AUDIT_REPORT_CACHE[scope];
+  if (!AUDIT_REPORT_CACHE[scope]) {
+    try {
+      const res = await fetch(`/api/diagnosis_report?format=json&scope=${encodeURIComponent(scope)}`);
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        body.innerHTML = `<div class="sec-box">${esc((data && data.error) || "진단·조치 결과표를 불러오지 못했습니다.")}</div>`;
+        return;
+      }
+      AUDIT_REPORT_CACHE[scope] = data;
+    } catch (e) {
+      body.innerHTML = `<div class="sec-box">진단·조치 결과표를 불러오지 못했습니다.</div>`;
+      return;
+    }
+  }
+  renderAuditReport(AUDIT_REPORT_CACHE[scope]);
+}
+
+function renderAuditReport(d) {
+  const body = document.getElementById("auditBody");
+  const scope = (d.meta && d.meta.scope) || AUDIT_REPORT_SCOPE;
+  const cols = Array.isArray(d.columns) ? d.columns : [];
+  const rows = Array.isArray(d.rows) ? d.rows : [];
+  const csvHref = `/api/diagnosis_report?format=csv&scope=${encodeURIComponent(scope)}&download=1`;
+  const mdHref = `/api/diagnosis_report?format=md&scope=${encodeURIComponent(scope)}&download=1`;
+  body.innerHTML = `
+    <div class="score-hero">
+      <div>
+        <strong style="font-size:14.5px;color:var(--text);">진단·조치 결과표</strong>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px;">KISA 보안약점 7개 유형 기준으로 진단 결과를 표로 정리합니다. <span class="mini-chip">행 ${esc(rows.length)}</span></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;">
+        <div class="seg-toggle">
+          <button class="seg-btn ${scope === "security" ? "active" : ""}" data-report-scope="security">보안 약점만</button>
+          <button class="seg-btn ${scope === "all" ? "active" : ""}" data-report-scope="all">설계·성능 포함</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+          <a class="btn btn-ghost" href="${esc(csvHref)}" download>CSV 내려받기</a>
+          <a class="btn btn-ghost" href="${esc(mdHref)}" download>Markdown 내려받기</a>
+          <button class="btn btn-ghost" data-report-copy="1">Markdown 복사</button>
+        </div>
+      </div>
+    </div>
+    ${rows.length ? `
+      <div class="sec-box" style="overflow:auto;">
+        <table class="mini-table report-table">
+          <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+          <tbody>${rows.map(row => `<tr>${cols.map(c => `<td>${esc(row[c] == null ? "" : row[c])}</td>`).join("")}</tr>`).join("")}</tbody>
+        </table>
+      </div>
+    ` : `<div class="sec-box">표에 넣을 진단이 없습니다.</div>`}
+  `;
+}
+
+async function copyAuditReportMd() {
+  const scope = AUDIT_REPORT_SCOPE;
+  try {
+    const res = await fetch(`/api/diagnosis_report?format=md&scope=${encodeURIComponent(scope)}`);
+    const txt = await res.text();
+    if (!res.ok) { showToast("Markdown을 복사하지 못했습니다."); return; }
+    copyStudioText(txt, "Markdown 표를 복사했습니다.");
+  } catch (e) {
+    showToast("Markdown을 복사하지 못했습니다.");
+  }
 }
 
 /* ================== 내장 API 샌드박스 (JWT 자동 주입 + SQLite DB Diff) ================== */
