@@ -66,16 +66,23 @@ function calmColor(hex) {
   return map[key] || "#8b93a1";
 }
 
+function syncMoreMenuAria(isOpen) {
+  const btn = document.getElementById("btnMore");
+  if (btn) btn.setAttribute("aria-expanded", isOpen ? "true" : "false");
+}
+
 function toggleMoreMenu(e) {
   if (e) e.stopPropagation();
   const wrap = document.getElementById("moreWrap");
   if (!wrap) return;
-  wrap.classList.toggle("open");
+  const isOpen = wrap.classList.toggle("open");
+  syncMoreMenuAria(isOpen);
 }
 
 function closeMoreMenu() {
   const wrap = document.getElementById("moreWrap");
   if (wrap) wrap.classList.remove("open");
+  syncMoreMenuAria(false);
 }
 
 function showToast(msg) {
@@ -280,21 +287,51 @@ function initLiveStatus() {
   });
 }
 
+function showMapLoadError(detail = "") {
+  const sub = document.getElementById("subStats");
+  if (sub && (!DATA || sub.textContent.includes("스캔 중"))) {
+    sub.textContent = "지도를 불러오지 못했습니다";
+  }
+  if (DATA) return;
+  const host = document.getElementById("mapViewport") || document.getElementById("laneStage");
+  if (!host) return;
+  let box = document.getElementById("mapLoadError");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "mapLoadError";
+    box.className = "empty-state map-empty-state";
+    host.appendChild(box);
+  }
+  box.innerHTML =
+    `<p class="empty-state-msg">지도를 불러오지 못했습니다</p>` +
+    (detail ? `<p class="empty-state-msg">${esc(detail)}</p>` : "") +
+    `<button type="button" class="btn btn-ghost" data-map-retry="1">다시 시도</button>`;
+}
+
+function clearMapLoadError() {
+  const box = document.getElementById("mapLoadError");
+  if (box) box.remove();
+}
+
 async function loadMap(manual = false) {
   try {
     const res = await fetch("/api/map", { cache: "no-store" });
     if (!res.ok) {
       setLiveStatus("error", `지도 응답 오류 (HTTP ${res.status})`);
+      showMapLoadError(`서버 응답 오류 (HTTP ${res.status})`);
       if (manual) showToast(`새로고침 실패: HTTP ${res.status}`);
       return;
     }
     const payload = await res.json();
     if (!payload || payload.error || !Array.isArray(payload.files)) {
-      setLiveStatus("error", payload && payload.error ? String(payload.error) : "지도 응답 형식 오류");
+      const errMsg = payload && payload.error ? String(payload.error) : "지도 응답 형식 오류";
+      setLiveStatus("error", errMsg);
+      showMapLoadError(errMsg);
       if (manual) showToast("지도 데이터를 불러오지 못했습니다.");
       return;
     }
     DATA = payload;
+    clearMapLoadError();
     LIVE_FAIL_COUNT = 0;
     setLiveStatus("connected", "정상 연결 · 2초마다 파일 변경 감시");
     CODE_CACHE = {};
@@ -314,8 +351,10 @@ async function loadMap(manual = false) {
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       LIVE_FAIL_COUNT = LIVE_DISCONNECT_THRESHOLD;
       setLiveStatus("disconnected", "네트워크 오프라인 상태");
+      showMapLoadError("네트워크 연결을 확인해 주세요.");
     } else if (err instanceof SyntaxError) {
       setLiveStatus("error", "지도 응답 데이터 파싱 오류");
+      showMapLoadError("지도 응답 형식을 읽지 못했습니다.");
     } else {
       LIVE_FAIL_COUNT++;
       if (LIVE_FAIL_COUNT >= LIVE_DISCONNECT_THRESHOLD) {
@@ -323,6 +362,7 @@ async function loadMap(manual = false) {
       } else {
         setLiveStatus("error", `서버 연결 오류 · 재시도 중 (${LIVE_FAIL_COUNT}/${LIVE_DISCONNECT_THRESHOLD})`);
       }
+      showMapLoadError("서버 연결을 확인한 뒤 다시 시도해 주세요.");
     }
     if (manual) showToast("서버에 연결할 수 없습니다.");
   }
@@ -490,6 +530,7 @@ function renderLaneMode() {
       laneFiles.forEach(f => {
         const card = document.createElement("div");
         card.className = "node-card";
+        card.setAttribute("tabindex", "0");
         card.dataset.file = f.path;
         card.style.setProperty("--node-color", calmColor(f.color));
         card.innerHTML = buildCardInner(f);
@@ -526,7 +567,7 @@ function renderCanvasMode() {
   const files = visibleFiles();
   ensureCanvasPositions(files);
   document.getElementById("canvasZones").innerHTML = DATA.lanes.map(lane => `
-    <div class="canvas-zone-box" style="left:${20 + lane.id * 305}px;top:18px;width:280px;height:1400px;border-color:${calmColor(lane.color)}44;">
+    <div class="canvas-zone-box" style="left:${20 + lane.id * 305}px;top:18px;width:280px;height:1400px;">
       <div class="canvas-zone-label" style="color:${calmColor(lane.color)};">${esc(lane.title)}</div>
     </div>
   `).join("");
@@ -537,6 +578,7 @@ function renderCanvasMode() {
     const pos = NODE_POS.canvas[f.path] || { x: 40, y: 64 };
     const card = document.createElement("div");
     card.className = "node-card canvas-node";
+    card.setAttribute("tabindex", "0");
     card.dataset.file = f.path;
     card.style.setProperty("--node-color", calmColor(f.color));
     card.style.left = pos.x + "px";
@@ -577,7 +619,7 @@ function renderErdMode() {
   nodesEl.innerHTML = "";
 
   if (!models.length) {
-    nodesEl.innerHTML = `<div style="position:absolute;left:60px;top:90px;padding:24px;border:1px dashed #334155;border-radius:12px;color:var(--muted);">감지된 SQLAlchemy DB 모델이 없습니다.</div>`;
+    nodesEl.innerHTML = `<div class="empty-state erd-empty-state">이 프로젝트에서 테이블 설계를 찾지 못했습니다</div>`;
     document.getElementById("erdEdges").innerHTML = "";
     return;
   }
@@ -586,6 +628,7 @@ function renderErdMode() {
     const pos = NODE_POS.erd[m.id] || { x: 40, y: 60 };
     const card = document.createElement("div");
     card.className = "erd-card";
+    card.setAttribute("tabindex", "0");
     card.dataset.modelId = m.id;
     card.dataset.file = m.file;
     card.style.left = pos.x + "px";
@@ -594,12 +637,12 @@ function renderErdMode() {
     const rowsHtml = m.columns.map(c => {
       const isPk = c.flags.includes("PK");
       const isFk = Boolean(c.fk);
-      const badge = isPk ? `<span class="erd-key k-pk">PK</span>` : (isFk ? `<span class="erd-key k-fk">FK</span>` : "");
-      return `<div class="erd-row"><span class="mono" style="color:#f8fafc;">${badge}${esc(c.name)}</span><span class="mono" style="color:#8dffbe;font-size:10.5px;">${esc(c.type)}</span></div>`;
+      const badge = isPk ? `<span class="erd-key k-pk">기본키(PK)</span>` : (isFk ? `<span class="erd-key k-fk">외래키(FK)</span>` : "");
+      return `<div class="erd-row"><span class="mono" style="color:var(--text);">${badge}${esc(c.name)}</span><span class="mono" style="color:var(--green);font-size:var(--fs-meta);">${esc(c.type)}</span></div>`;
     }).join("") || `<div class="erd-row" style="color:var(--muted);">컬럼 없음</div>`;
 
     const relHtml = m.relationships.length
-      ? `<div style="padding:5px 12px;border-top:1px dashed #243247;font-size:10.5px;color:#e0aaff;"> ${m.relationships.map(r => `${esc(r.name)}→${esc(r.target)}`).join(", ")}</div>`
+      ? `<div style="padding:5px 12px;border-top:1px dashed var(--line);font-size:var(--fs-meta);color:var(--purple);">${m.relationships.map(r => `${esc(r.name)}→${esc(r.target)}`).join(", ")}</div>`
       : "";
 
     card.innerHTML = `
@@ -643,8 +686,8 @@ function drawErdEdges() {
 
   const defs = `
     <defs>
-      <marker id="arr-fk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#00E676" /></marker>
-      <marker id="arr-rel" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#E040FB" /></marker>
+      <marker id="arr-fk" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-fk" style="fill: var(--accent);" /></marker>
+      <marker id="arr-rel" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-rel" style="fill: var(--purple);" /></marker>
     </defs>
   `;
   let html = "";
@@ -658,8 +701,8 @@ function drawErdEdges() {
     html += `
       <path class="erd-edge ${e.kind === "rel" ? "rel" : ""} ${dim ? "dim" : ""}" d="${d}" marker-end="${e.kind === "rel" ? "url(#arr-rel)" : "url(#arr-fk)"}" />
       <g opacity="${dim ? 0.2 : 0.95}">
-        <rect x="${mx - 68}" y="${my - 11}" width="136" height="18" rx="5" fill="#0a0f18" stroke="${e.kind === "rel" ? "#E040FB" : "#00E676"}" stroke-width="1" />
-        <text x="${mx}" y="${my + 2}" text-anchor="middle" fill="#e2e8f0" font-size="10" font-family="ui-monospace,monospace">${esc(e.label.slice(0, 22))}</text>
+        <rect x="${mx - 68}" y="${my - 11}" width="136" height="18" rx="6" class="svg-erd-label-bg ${e.kind === "rel" ? "is-rel" : "is-fk"}" />
+        <text x="${mx}" y="${my + 2}" text-anchor="middle" class="svg-erd-label-text" font-family="ui-monospace,monospace">${esc(e.label.slice(0, 22))}</text>
       </g>
     `;
   });
@@ -700,8 +743,8 @@ function makeCurvePath(a, b) {
 function renderSvgEdges(svg, boxes) {
   const defs = `
     <defs>
-      <marker id="arr-dim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#4b5d78" /></marker>
-      <marker id="arr-neon" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#00E5FF" /></marker>
+      <marker id="arr-dim" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-dim" style="fill: var(--muted);" /></marker>
+      <marker id="arr-neon" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" class="svg-marker-accent" style="fill: var(--accent);" /></marker>
     </defs>
   `;
   let pathsHtml = "";
@@ -732,7 +775,7 @@ function renderSvgEdges(svg, boxes) {
       const activeHop = (TRACE_STEP_IDX === -1 || i < TRACE_STEP_IDX);
       pathsHtml += `
         <path id="${pid}" class="edge-trace" d="${makeCurvePath(a, b)}" style="opacity:${activeHop ? 1 : 0.28};" marker-end="url(#arr-neon)" />
-        ${activeHop ? `<circle r="5" fill="#ffffff" style="filter:drop-shadow(0 0 8px #00E5FF);"><animateMotion dur="1.35s" repeatCount="indefinite" begin="${i * 0.25}s"><mpath href="#${pid}" /></animateMotion></circle>` : ""}
+        ${activeHop ? `<circle r="5" class="trace-dot" style="fill: var(--text); filter: drop-shadow(0 0 8px var(--accent));"><animateMotion dur="1.35s" repeatCount="indefinite" begin="${i * 0.25}s"><mpath href="#${pid}" /></animateMotion></circle>` : ""}
       `;
     }
   }
@@ -979,17 +1022,17 @@ async function renderDrawer(focusLine = 0) {
   // 탭 1: 기존 ' 기능·연결' (100% 유지)
   const body = document.getElementById("drawerBody");
   let html = "";
-  if (f.syntax_error) html += `<div class="sec-box" style="border-color:var(--red);color:#ff9b9b;"> ${esc(f.syntax_error)}</div>`;
+  if (f.syntax_error) html += `<div class="sec-box" style="border-color:var(--red);color:var(--red);">${esc(f.syntax_error)}</div>`;
 
   html += `<div class="sec-box">
-    <div class="sec-title"><span> 지도 연결 관계</span><span>입 ${f.in_links.length} · 출 ${f.out_links.length}</span></div>
-    <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;">⬅ 이 파일을 불러 쓰는 곳:</div>
-    <div style="margin-bottom:8px;">
-      ${f.in_links.length ? f.in_links.map(e => `<span class="link-pill mono" onclick="selectFile('${esc(e.from)}')">${esc(e.from)} <small style="color:var(--cyan);">(${esc(e.label)})</small></span>`).join("") : '<span style="font-size:11.5px;color:#556680;">없음 (최상위 진입점)</span>'}
+    <div class="sec-title"><span>지도 연결 관계</span><span>입 ${f.in_links.length} · 출 ${f.out_links.length}</span></div>
+    <div class="drawer-link-heading">이 파일을 불러 쓰는 곳</div>
+    <div class="drawer-link-list">
+      ${f.in_links.length ? f.in_links.map(e => `<button type="button" class="drawer-link-item mono" data-drawer-file="${esc(e.from)}"><span class="drawer-link-path">${esc(e.from)}</span><span class="drawer-link-rel">${esc(e.label)}</span></button>`).join("") : '<span class="drawer-link-none">없음 (최상위 진입점)</span>'}
     </div>
-    <div style="font-size:11.5px;color:var(--muted);margin-bottom:4px;"> 이 파일이 가져다 쓰는 곳:</div>
-    <div>
-      ${f.out_links.length ? f.out_links.map(e => `<span class="link-pill mono" onclick="selectFile('${esc(e.to)}')">${esc(e.to)} <small style="color:var(--green);">(${esc(e.label)})</small></span>`).join("") : '<span style="font-size:11.5px;color:#556680;">없음 (말단 모듈)</span>'}
+    <div class="drawer-link-heading">이 파일이 가져다 쓰는 곳</div>
+    <div class="drawer-link-list">
+      ${f.out_links.length ? f.out_links.map(e => `<button type="button" class="drawer-link-item mono" data-drawer-file="${esc(e.to)}"><span class="drawer-link-path">${esc(e.to)}</span><span class="drawer-link-rel">${esc(e.label)}</span></button>`).join("") : '<span class="drawer-link-none">없음 (말단 모듈)</span>'}
     </div>
   </div>`;
 
@@ -1024,7 +1067,7 @@ async function renderDrawer(focusLine = 0) {
           <table class="mini-table">
             <thead><tr><th>컬럼</th><th>타입</th><th>제약</th></tr></thead>
             <tbody>
-              ${m.columns.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="mono" style="color:#8dffbe;">${esc(c.type)}</td><td>${esc(c.flags.join(", ") || "-")}</td></tr>`).join("")}
+              ${m.columns.map(c => `<tr><td class="mono">${esc(c.name)}</td><td class="mono" style="color:var(--green);">${esc(c.type)}</td><td>${esc(c.flags.join(", ") || "-")}</td></tr>`).join("")}
             </tbody>
           </table>
         </div>
@@ -1044,7 +1087,7 @@ async function renderDrawer(focusLine = 0) {
           <table class="mini-table">
             <thead><tr><th>필드</th><th>타입</th><th>필수</th></tr></thead>
             <tbody>
-              ${sc.fields.map(fl => `<tr><td class="mono">${esc(fl.name)}</td><td class="mono" style="color:#ffe97d;">${esc(fl.type)}</td><td>${esc(fl.required)}</td></tr>`).join("")}
+              ${sc.fields.map(fl => `<tr><td class="mono">${esc(fl.name)}</td><td class="mono" style="color:var(--gold);">${esc(fl.type)}</td><td>${esc(fl.required)}</td></tr>`).join("")}
             </tbody>
           </table>
         </div>
@@ -1057,7 +1100,7 @@ async function renderDrawer(focusLine = 0) {
       <div class="sec-title"><span> 내부 함수 (${f.functions.length}개)</span></div>
       ${f.functions.map(fn => `
         <div style="display:flex;justify-content:space-between;align-items:center;padding:5px 0;border-bottom:1px solid #1c2536;">
-          <span class="mono" style="font-size:11.5px;color:#ffd29d;">${fn.is_async ? "async " : ""}${esc(fn.name)}(${esc(fn.params.join(", "))})</span>
+          <span class="mono" style="font-size:var(--fs-desc);color:var(--orange);">${fn.is_async ? "async " : ""}${esc(fn.name)}(${esc(fn.params.join(", "))})</span>
           <button class="btn" style="padding:2px 7px;font-size:11px;" onclick="jumpCode('${esc(f.path)}', ${fn.line})">L${fn.line}</button>
         </div>
       `).join("")}
@@ -1127,7 +1170,7 @@ async function renderPrincipleTab(filePath) {
   // 1) 개발자의 설계 의도 ("왜 이렇게 짰을까?")
   html += `
     <div class="intent-hero">
-      <div style="font-size:11px;font-weight:800;color:#f0abfc;margin-bottom:4px;"> 개발자의 설계 의도 · 왜 이 파일이 존재할까?</div>
+      <div style="font-size:var(--fs-meta);font-weight:600;color:var(--purple);margin-bottom:4px;">개발자의 설계 의도 · 왜 이 파일이 존재할까?</div>
       <div class="intent-title">${esc(di.headline)}</div>
       <div class="intent-analogy"> <b>쉬운 비유:</b> ${esc(di.analogy)}</div>
       <div class="intent-why"> <b>분리한 이유:</b> ${esc(di.why_separate)}</div>
@@ -1139,13 +1182,13 @@ async function renderPrincipleTab(filePath) {
   if (p.execution_flow && p.execution_flow.length) {
     html += `
       <div class="sec-box">
-        <div class="sec-title"><span>▶ 이 파일이 실제로 움직이는 순서</span><span style="color:var(--cyan);">클릭 시 코드 이동</span></div>
+        <div class="sec-title"><span>이 파일이 실제로 움직이는 순서</span><span style="color:var(--accent);">클릭 시 코드 이동</span></div>
         ${p.execution_flow.map(st => `
           <div class="exec-step" onclick="jumpCode('${esc(filePath)}', ${st.line})">
             <div class="exec-num">${st.step}</div>
             <div style="min-width:0;flex:1;">
               <div style="display:flex;justify-content:space-between;gap:6px;">
-                <strong style="font-size:12px;color:#fff;">${esc(st.title)}</strong>
+                <strong style="font-size:var(--fs-desc);color:var(--text);">${esc(st.title)}</strong>
                 <span class="mono" style="font-size:10.5px;color:var(--cyan);">L${st.line} →</span>
               </div>
               <div style="font-size:11.5px;color:#b8c7dc;margin-top:2px;line-height:1.45;">${esc(st.desc)}</div>
@@ -1163,13 +1206,13 @@ async function renderPrincipleTab(filePath) {
       ${p.concepts.length ? p.concepts.map(c => `
         <div class="concept-card">
           <div class="concept-head">
-            <strong style="font-size:12.5px;color:#ffffff;">${esc(c.title)}</strong>
+            <strong style="font-size:var(--fs-body);color:var(--text);">${esc(c.title)}</strong>
             <span class="concept-tag">${esc(c.tag)}</span>
           </div>
           <div class="concept-sub"><b> 쉬운 비유:</b> ${esc(c.analogy)}</div>
           <div class="concept-sub"><b> 왜 이렇게 짰을까:</b> ${esc(c.why)}</div>
           <div class="concept-how">
-            <div style="font-weight:800;color:var(--cyan);margin-bottom:3px;"> 내부 동작 3단계</div>
+            <div style="font-weight:600;color:var(--accent);margin-bottom:3px;">내부 동작 3단계</div>
             ${c.how.map(h => `<div>${esc(h)}</div>`).join("")}
           </div>
           <div style="margin-top:5px;">
@@ -1189,7 +1232,7 @@ async function renderPrincipleTab(filePath) {
         ${p.what_ifs.map(w => `
           <div class="whatif-card ${w.level === 'med' ? 'med' : ''}" onclick="jumpCode('${esc(filePath)}', ${w.line})">
             <div style="display:flex;justify-content:space-between;gap:6px;margin-bottom:4px;">
-              <strong style="font-size:12px;color:#ffffff;"> ${esc(w.trigger)}</strong>
+              <strong style="font-size:var(--fs-desc);color:var(--text);">${esc(w.trigger)}</strong>
               <span class="mono" style="font-size:10.5px;color:#ffd180;">L${w.line} →</span>
             </div>
             <div style="font-size:11.5px;color:#f1f5f9;line-height:1.5;">${esc(w.consequence)}</div>
@@ -1313,27 +1356,27 @@ function buildGlossaryVisual(ch) {
         <div class="gloss-sec-label"><span>실행 수명주기 · 준비부터 정리까지 자동화</span><span>3단계: 준비 · 정리</span></div>
         <div class="gv-lifecycle">
           <div class="gv-phase">
-            <div class="gv-phase-num">① 요청 전 준비</div>
+            <div class="gv-phase-num">1. 요청 전 준비</div>
             <div class="gv-phase-title mono">Depends(get_db)</div>
             <div class="gv-phase-desc">본 함수보다 먼저 실행되어 DB 세션·로그인 검사 수행</div>
           </div>
           <div class="gv-phase is-key">
-            <div class="gv-phase-num">② 잠깐 대여</div>
+            <div class="gv-phase-num">2. 잠깐 대여</div>
             <div class="gv-phase-title mono">yield db</div>
             <div class="gv-phase-desc">열린 세션을 API 함수에 빌려주고 여기서 일시 정지</div>
           </div>
           <div class="gv-phase">
-            <div class="gv-phase-num">③ API 본문 실행</div>
+            <div class="gv-phase-num">3. API 본문 실행</div>
             <div class="gv-phase-title mono">db.query(...)</div>
             <div class="gv-phase-desc">빌려온 세션으로 데이터 조회·저장 후 응답 생성</div>
           </div>
           <div class="gv-phase is-key">
-            <div class="gv-phase-num">④ 자동 반납</div>
+            <div class="gv-phase-num">4. 자동 반납</div>
             <div class="gv-phase-title mono">finally: db.close()</div>
             <div class="gv-phase-desc">응답이 끝나면 남은 뒷정리 코드를 자동으로 실행</div>
           </div>
         </div>
-        <div class="gv-safety-bar"><b>왜 안전한가요?</b> API 처리 도중 예외(에러)가 발생해도 ④번 <code class="gloss-inline-code">finally</code> 정리가 반드시 실행되어 DB 연결 누수를 막습니다.</div>
+        <div class="gv-safety-bar"><b>왜 안전한가요?</b> API 처리 도중 예외(에러)가 발생해도 4번 <code class="gloss-inline-code">finally</code> 정리가 반드시 실행되어 DB 연결 누수를 막습니다.</div>
       </div>
     `;
   }
@@ -1392,18 +1435,18 @@ function buildGlossaryVisual(ch) {
         <div class="gloss-sec-label"><span>상속 구조 · 백엔드에서 클래스가 쓰이는 2가지 역할</span><span>5단계: 설계도</span></div>
         <div class="gv-tree-grid">
           <div class="gv-tree-col">
-            <div class="gv-node-kicker">① DB 테이블 설계도 (ORM)</div>
-            <div class="gv-tree-box mono" style="font-size:11.5px;color:var(--muted);">부모: SQLAlchemy <strong style="color:var(--text);">Base</strong></div>
+            <div class="gv-node-kicker">1. DB 테이블 설계도 (ORM)</div>
+            <div class="gv-tree-box mono" style="font-size:var(--fs-desc);color:var(--muted);">부모: SQLAlchemy <strong style="color:var(--text);">Base</strong></div>
             <div class="gv-tree-down">↓ 기능 물려받기 (상속)</div>
-            <div class="gv-tree-box child mono" style="font-size:12px;">class Book(Base):</div>
-            <div class="gv-node-sub"><code class="gloss-inline-code">__tablename__</code>, <code class="gloss-inline-code">Column</code>으로 실제 DB 표와 파이썬 객체를 1:1 매핑</div>
+            <div class="gv-tree-box child mono" style="font-size:var(--fs-desc);">class Book(Base):</div>
+            <div class="gv-node-sub"><code class="gloss-inline-code">__tablename__</code>, <code class="gloss-inline-code">Column</code>으로 실제 DB 표와 파이썬 객체를 1:1 매핑합니다.</div>
           </div>
           <div class="gv-tree-col">
-            <div class="gv-node-kicker">② JSON 입출력 검사표 (Schema)</div>
-            <div class="gv-tree-box mono" style="font-size:11.5px;color:var(--muted);">부모: Pydantic <strong style="color:var(--text);">BaseModel</strong></div>
+            <div class="gv-node-kicker">2. JSON 입출력 검사표 (Schema)</div>
+            <div class="gv-tree-box mono" style="font-size:var(--fs-desc);color:var(--muted);">부모: Pydantic <strong style="color:var(--text);">BaseModel</strong></div>
             <div class="gv-tree-down">↓ 기능 물려받기 (상속)</div>
-            <div class="gv-tree-box child mono" style="font-size:12px;">class BookCreate(BaseModel):</div>
-            <div class="gv-node-sub">들어오는 요청 JSON의 필수값·타입을 자동 검사하고 응답 JSON으로 직렬화</div>
+            <div class="gv-tree-box child mono" style="font-size:var(--fs-desc);">class BookCreate(BaseModel):</div>
+            <div class="gv-node-sub">들어오는 요청 JSON의 필수값·타입을 자동 검사하고 응답 JSON으로 직렬화합니다.</div>
           </div>
         </div>
       </div>
@@ -1434,12 +1477,12 @@ function buildGlossaryVisual(ch) {
           <div class="gv-node-sub">필요한 클래스·함수만 꺼내 조립해 사용</div>
         </div>
       </div>
-      <div class="gv-pill-row">
-        <span class="gv-mini-pill"><b>ImportError 점검 ①</b> 이름 오타</span>
-        <span class="gv-mini-pill"><b>②</b> 파일 위치 불일치</span>
-        <span class="gv-mini-pill"><b>③</b> 순환 참조</span>
-        <span class="gv-mini-pill"><b>__init__.py</b> 패키지 표지판</span>
-      </div>
+      <ul class="gloss-check-list">
+        <li><strong>1. 이름 점검:</strong> 모듈이나 함수 이름을 잘못 적지 않았는지 확인합니다.</li>
+        <li><strong>2. 위치 점검:</strong> 불러오는 파일의 폴더 경로가 실제 위치와 맞는지 확인합니다.</li>
+        <li><strong>3. 순환 참조 점검:</strong> 두 파일이 서로를 동시에 import 하고 있지 않은지 확인합니다.</li>
+        <li><strong>패키지 표시:</strong> <code class="gloss-inline-code">__init__.py</code> 파일은 폴더를 파이썬 패키지로 인식하게 합니다.</li>
+      </ul>
     </div>
   `;
 }
@@ -1563,11 +1606,11 @@ function renderGlossaryModal() {
           <div class="gloss-hero">
             <div class="gloss-hero-top">
               <div class="gloss-hero-chips">
-                <span class="gloss-stage-pill">STEP ${ch._step} · ${esc(ch._stage)}</span>
-                <span class="gloss-meta-pill">${esc(ch.badge)}</span>
-                <span class="gloss-meta-pill">내 프로젝트 ${matchedFiles.length}개 파일</span>
+                <span class="gloss-stage-label">${ch._step}단계 · ${esc(ch._stage)}</span>
+                <span class="mini-chip">${esc(ch.badge)}</span>
+                <span class="mini-chip">내 프로젝트 ${matchedFiles.length}개 파일</span>
               </div>
-              <button type="button" class="btn btn-primary" data-gloss-map="${esc(ch.id)}" ${matchedFiles.length ? "" : "disabled"} style="padding:5px 10px;font-size:12px;">
+              <button type="button" class="btn btn-ghost" data-gloss-map="${esc(ch.id)}" ${matchedFiles.length ? "" : "disabled"}>
                 지도에서 ${matchedFiles.length}개 파일 강조
               </button>
             </div>
@@ -1577,12 +1620,9 @@ function renderGlossaryModal() {
 
           ${buildGlossaryVisual(ch)}
 
-          <details class="gloss-more">
-            <summary>
-              <span>왜 쓰나요? · 핵심 정리 펼쳐보기</span>
-              <span style="font-size:11px;font-weight:400;">클릭</span>
-            </summary>
-            <div class="gloss-more-body">
+          <details class="disclose">
+            <summary>왜 쓰나요? · 핵심 정리</summary>
+            <div class="disclose-body">
               <div>${formatGlossaryText(ch.why)}</div>
               <ul class="gloss-more-list">
                 ${(ch.points || []).map(pt => `<li>${formatGlossaryText(pt)}</li>`).join("")}
@@ -1590,28 +1630,27 @@ function renderGlossaryModal() {
             </div>
           </details>
 
-          <div class="gloss-ex-section">
-            <div class="gloss-sec-label">
-              <span>내 프로젝트에서 실제로 쓰인 코드 (클릭하면 코드 서랍으로 이동)</span>
-              <span>${examples.length ? `${examples.length}건 표시` : "감지 없음"}</span>
-            </div>
-            ${examples.length ? `
-              <div class="gloss-ex-list">
-                ${examples.map(ex => `
-                  <button type="button" class="gloss-ex-row" data-gloss-jump="${esc(ex.file)}" data-gloss-line="${Number(ex.line) || 1}">
-                    <span class="gloss-ex-main">
-                      <span class="gloss-ex-loc mono">
-                        <span>${esc(ex.file)}</span>
-                        <span class="gloss-ex-line-pill">L${Number(ex.line) || 1}</span>
+          <details class="disclose gloss-ex-section">
+            <summary>내 프로젝트에서 실제로 쓰인 코드 (${examples.length ? `${examples.length}건` : "감지 없음"})</summary>
+            <div class="disclose-body">
+              ${examples.length ? `
+                <div class="gloss-ex-list">
+                  ${examples.map(ex => `
+                    <button type="button" class="gloss-ex-row" data-gloss-jump="${esc(ex.file)}" data-gloss-line="${Number(ex.line) || 1}">
+                      <span class="gloss-ex-main">
+                        <span class="gloss-ex-loc mono">
+                          <span class="text-path">${esc(ex.file)}</span>
+                          <span class="gloss-ex-line-pill">L${Number(ex.line) || 1}</span>
+                        </span>
+                        <span class="gloss-ex-code mono">${esc(ex.code)}</span>
                       </span>
-                      <span class="gloss-ex-code mono">${esc(ex.code)}</span>
-                    </span>
-                    <span class="gloss-ex-go">코드 보기 →</span>
-                  </button>
-                `).join("")}
-              </div>
-            ` : `<div class="gv-safety-bar">아직 이 프로젝트에서 이 문법이 감지되지 않았습니다.</div>`}
-          </div>
+                      <span class="gloss-ex-go">코드 보기 →</span>
+                    </button>
+                  `).join("")}
+                </div>
+              ` : `<div class="empty-state">아직 이 프로젝트에서 이 문법이 감지되지 않았습니다.</div>`}
+            </div>
+          </details>
         </div>
 
         <div class="gloss-detail-foot">
@@ -1679,13 +1718,12 @@ function renderTraceDock() {
   document.getElementById("traceTitle").textContent = ` [${ACTIVE_TRACE.method}] ${ACTIVE_TRACE.full_path}`;
   document.getElementById("traceDesc").textContent = ACTIVE_TRACE.summary_ko;
 
-  const nums = ["①","②","③","④","⑤","⑥","⑦","⑧"];
   document.getElementById("traceSteps").innerHTML = ACTIVE_TRACE.trace.map((st, idx) => `
     ${idx > 0 ? '<span class="trace-arrow"></span>' : ''}
     <div class="trace-pill ${TRACE_STEP_IDX === idx ? 'active' : ''}" onclick="focusTraceStep(${idx})">
-      <div style="font-size:11.5px;font-weight:800;color:${esc(st.color)};">${nums[idx] || (idx+1)} ${esc(st.title)}</div>
-      <div class="mono" style="font-size:11px;color:#e2e8f0;">${esc(st.file)}</div>
-      <div style="font-size:10.5px;color:var(--muted);max-width:185px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(st.detail)}</div>
+      <div style="font-size:var(--fs-desc);font-weight:600;color:var(--accent);">${idx + 1}. ${esc(st.title)}</div>
+      <div class="mono" style="font-size:var(--fs-meta);color:var(--text);">${esc(st.file)}</div>
+      <div style="font-size:var(--fs-meta);color:var(--muted);max-width:185px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(st.detail)}</div>
     </div>
   `).join("");
 }
@@ -1780,6 +1818,31 @@ window.addEventListener("resize", () => {
 });
 
 document.addEventListener("keydown", (e) => {
+  const card = e.target && e.target.closest && e.target.closest(".node-card, .erd-card");
+  if (card && e.target === card && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    card.click();
+    return;
+  }
+  const tab = e.target && e.target.closest && e.target.closest(".stab, .xtab, .dtab");
+  if (tab && (e.key === "ArrowRight" || e.key === "ArrowLeft" || e.key === "Home" || e.key === "End")) {
+    const bar = tab.parentElement;
+    const cls = tab.classList.contains("stab") ? ".stab" : (tab.classList.contains("xtab") ? ".xtab" : ".dtab");
+    const tabs = bar ? Array.from(bar.querySelectorAll(cls)) : [];
+    const idx = tabs.indexOf(tab);
+    if (idx !== -1 && tabs.length > 1) {
+      e.preventDefault();
+      let nextIdx = idx;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = tabs.length - 1;
+      const nextTab = tabs[nextIdx];
+      nextTab.focus();
+      nextTab.click();
+      return;
+    }
+  }
   const glossOpen = document.getElementById("glossaryBg").classList.contains("open");
   if (glossOpen && (e.key === "ArrowUp" || e.key === "ArrowLeft")) {
     e.preventDefault();
@@ -1801,6 +1864,17 @@ document.addEventListener("keydown", (e) => {
   }
 });
 document.addEventListener("click", (e) => {
+  const retryBtn = e.target.closest && e.target.closest("[data-map-retry]");
+  if (retryBtn) {
+    e.stopPropagation();
+    loadMap(true);
+    return;
+  }
+  const drawerLink = e.target.closest && e.target.closest("[data-drawer-file]");
+  if (drawerLink) {
+    selectFile(drawerLink.dataset.drawerFile);
+    return;
+  }
   const wrap = document.getElementById("moreWrap");
   if (wrap && wrap.classList.contains("open") && !wrap.contains(e.target)) closeMoreMenu();
 });

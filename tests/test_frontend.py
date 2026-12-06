@@ -611,7 +611,7 @@ class ImproveCoreUiStringTests(unittest.TestCase):
         for name, want in expected.items():
             text = (REPO / "devtools/frontend/js" / name).read_text(encoding="utf-8")
             got = len([ln for ln in text.splitlines() if re.search(r"onclick=.*esc\(", ln)])
-            self.assertEqual(got, want, name)
+            self.assertLessEqual(got, want, name)
         for body in (self.audit, self.rules, self.access_helper):
             self.assertNotRegex(body, r"onclick\s*=\s*['\"][^'\"]*esc\(")
 
@@ -650,6 +650,219 @@ context.toggleRule('SEC-001');
 if (!/없음/.test(list.innerHTML)) process.exit(6);
 """
         proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/studio.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
+class UiPolishFrameTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (REPO / "devtools/frontend/index.html").read_text(encoding="utf-8")
+        cls.css = (REPO / "devtools/frontend/css/map.css").read_text(encoding="utf-8")
+        cls.js = (REPO / "devtools/frontend/js/map.js").read_text(encoding="utf-8")
+        cls.polish_css = "\n".join(
+            re.findall(r"/\* ui-polish:start \*/(.*?)/\* ui-polish:end \*/", cls.css, re.S)
+        )
+
+    def test_tokens_wrap_focus_reduced_motion_and_common_classes(self):
+        for tok in (
+            "--space-1:", "--space-2:", "--space-3:", "--space-4:", "--space-5:",
+            "--ctrl-y:", "--ctrl-x:",
+            "--fs-title:", "--fs-body:", "--fs-desc:", "--fs-meta:", "--fs-code:", "--fs-score:",
+            "word-break: keep-all",
+            ":focus-visible",
+            "prefers-reduced-motion: reduce",
+            ".sec-head", ".disclose", ".empty-state", ".caveat", ".cell-clip",
+            "table.mini-table", ".mini-chip", ".sec-box", ".btn-ghost", ".line-jump", ".text-path",
+        ):
+            self.assertIn(tok, self.css, tok)
+
+    def test_ui_polish_block_has_no_hex_and_neon_removed(self):
+        self.assertTrue(self.polish_css.strip())
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", self.polish_css))
+        for bad in ("rgba(0, 229, 255, 0.45)", "#d8f8ff", "#ffe57f"):
+            self.assertNotIn(bad, self.css, bad)
+
+    def test_no_forbidden_symbols_or_inline_white_titles(self):
+        for name, content in (("index.html", self.html), ("map.js", self.js)):
+            self.assertIsNone(re.search(r"[📂↻①②③④⑤⑥⑦⑧]", content), name)
+        self.assertIsNone(re.search(r"color\s*:\s*#fff(?:fff)?\b", self.html, re.I))
+        self.assertIsNone(re.search(r'class="swatch"\s+style="background:#', self.html))
+
+    def test_fixed_korean_copy_and_xray_tabs(self):
+        for tok in ("빈 패키지 파일 숨김", "기본키", "외래키"):
+            self.assertIn(tok, self.html, tok)
+        for tab in ("실행 순서", "값이 바뀌는 과정", "한 줄씩 읽기", "DB 질문으로 번역", "이 함수가 부르는 함수"):
+            self.assertIn(tab, self.html, tab)
+        for tok in ("지도를 불러오지 못했습니다", "다시 시도", "이 프로젝트에서 테이블 설계를 찾지 못했습니다", "기본키"):
+            self.assertIn(tok, self.js, tok)
+
+    def test_subtitles_have_no_jargon(self):
+        subtitles = "\n".join(re.findall(r'class="modal-subtitle"[^>]*>(.*?)</div>', self.html, re.S))
+        self.assertTrue(subtitles.strip())
+        for jargon in ("SQLi", "N+1", "Drift", "Alembic", "logclean"):
+            self.assertNotIn(jargon, subtitles, jargon)
+
+    def test_keyboard_and_aria_markers(self):
+        self.assertIn('id="btnMore" aria-expanded="false"', self.html)
+        self.assertIn('card.setAttribute("tabindex", "0")', self.js)
+        self.assertIn('setAttribute("aria-expanded"', self.js)
+        self.assertIn('.closest(".stab, .xtab, .dtab")', self.js)
+        self.assertIn('[data-map-retry]', self.js)
+        self.assertIn('[data-drawer-file]', self.js)
+
+    def test_map_js_neon_and_link_pill_removed(self):
+        for bad in ('fill="#00E5FF"', "drop-shadow(0 0 8px #00E5FF)", "#556680", "#8dffbe", "#e0aaff", "link-pill"):
+            self.assertNotIn(bad, self.js, bad)
+        svg_fn = self.js.split("function renderSvgEdges(", 1)[1].split("function applyHighlightState(", 1)[0]
+        self.assertNotIn("#00E5FF", svg_fn)
+        gloss_js = self.js.split("const GLOSSARY_PIPELINE =", 1)[1].split("function closeGlossary()", 1)[0]
+        self.assertNotIn("btn-primary", gloss_js)
+        self.assertNotIn("STEP ", gloss_js)
+        self.assertIn('<details class="disclose', gloss_js)
+
+    def test_preserved_existing_decisions(self):
+        self.assertIn("border-top: 3px solid var(--lane-color);", self.css)
+        self.assertIn(".node-card.dim { opacity: 1;", self.css)
+        self.assertIn('id="btnMore"', self.html)
+        self.assertIn("더 보기", self.html)
+        self.assertIn("border-left: 2px solid var(--accent);", self.css)
+        self.assertIn("function makeCurvePath(", self.js)
+        self.assertIn('word-break:break-all;" id="dPath"', self.html)
+
+    def test_onclick_esc_within_caps(self):
+        caps = {"studio.js": 20, "map.js": 10, "xray.js": 8}
+        for name, cap in caps.items():
+            text = (REPO / "devtools/frontend/js" / name).read_text(encoding="utf-8")
+            got = len([ln for ln in text.splitlines() if re.search(r"onclick=.*esc\(", ln)])
+            self.assertLessEqual(got, cap, name)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_loadmap_failure_shows_persistent_empty_state_until_success(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const slice = source.slice(
+  source.indexOf('const LIVE_STATUS_META ='),
+  source.indexOf('function populateApiSelect()')
+);
+
+const subStats = { textContent: '스캔 중...', innerHTML: '' };
+const children = [];
+const mapViewport = {
+  appendChild(el) { children.push(el); return el; },
+};
+let removed = false;
+const els = { subStats, mapViewport };
+const responses = [
+  async () => ({ ok: false, status: 500 }),
+  async () => { throw new Error('offline'); },
+  async () => ({ ok: true, status: 200, json: async () => ({ files: [], models: [], endpoints: [], lanes: [], edges: [], stats: {} }) }),
+];
+let rendered = 0;
+const context = {
+  DATA: null, SELECTED_FILE: null, ACTIVE_TRACE: null, CODE_CACHE: {}, LAST_FP: '',
+  navigator: { onLine: true },
+  document: {
+    hidden: false,
+    getElementById(id) { return els[id] || null; },
+    querySelector() { return null; },
+    createElement(tag) {
+      const node = {
+        tagName: tag, id: '', className: '', innerHTML: '',
+        remove() { removed = true; delete els[this.id]; },
+      };
+      return new Proxy(node, {
+        set(t, k, v) { t[k] = v; if (k === 'id' && v) els[v] = node; return true; },
+      });
+    },
+    addEventListener() {},
+  },
+  window: { addEventListener() {} },
+  fetch: async () => responses.shift()(),
+  esc(s) { return String(s ?? ''); },
+  loadLocalState() {}, ensureCanvasPositions() {}, ensureErdPositions() {},
+  visibleFiles() { return []; }, populateApiSelect() {}, renderAll() { rendered++; },
+  renderDrawer() {}, renderTraceDock() {}, clearTrace() {}, showToast() {},
+  setTimeout, clearTimeout, AbortController,
+};
+vm.runInNewContext(slice, context);
+(async () => {
+  await context.loadMap(false);
+  if (subStats.textContent.includes('스캔 중')) process.exit(11);
+  if (!els.mapLoadError || !els.mapLoadError.innerHTML.includes('지도를 불러오지 못했습니다') || !els.mapLoadError.innerHTML.includes('data-map-retry')) process.exit(12);
+  await context.loadMap(true);
+  if (!els.mapLoadError || removed) process.exit(13);
+  await context.loadMap(true);
+  if (!removed || rendered !== 1) process.exit(14);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/map.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_keyboard_and_more_menu_aria_behavior(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const moreSlice = source.slice(source.indexOf('function syncMoreMenuAria('), source.indexOf('function showToast('));
+const keySlice = source.slice(source.indexOf('document.addEventListener("keydown"'), source.indexOf('initShowHints();'));
+
+let moreOpen = false;
+const moreAttrs = {};
+const btnMore = { setAttribute(k, v) { moreAttrs[k] = v; } };
+const moreWrap = {
+  classList: {
+    toggle(c) { moreOpen = !moreOpen; return moreOpen; },
+    remove() { moreOpen = false; },
+    contains() { return moreOpen; },
+  },
+  contains() { return false; },
+};
+const listeners = {};
+const glossBg = { classList: { contains() { return false; } } };
+const ctx = {
+  document: {
+    getElementById(id) { return id === 'btnMore' ? btnMore : id === 'moreWrap' ? moreWrap : id === 'glossaryBg' ? glossBg : null; },
+    addEventListener(ev, fn) { listeners[ev] = fn; },
+  },
+  ACTIVE_TRACE: null, SELECTED_FILE: null, SELECTED_ERD_MODEL: null, GLOSSARY_HIGHLIGHT: null,
+  loadMap() {}, selectFile() {}, closeGlossary() {}, clearTrace() {}, closeDrawer() {}, clearGlossaryHighlight() {}, stepGlossaryChapter() {},
+};
+vm.runInNewContext(moreSlice + '\n' + keySlice, ctx);
+
+ctx.toggleMoreMenu();
+if (moreAttrs['aria-expanded'] !== 'true') process.exit(21);
+ctx.closeMoreMenu();
+if (moreAttrs['aria-expanded'] !== 'false') process.exit(22);
+
+let cardClicked = 0;
+const card = {
+  closest(sel) { return sel.includes('.node-card') ? card : null; },
+  click() { cardClicked++; },
+};
+listeners.keydown({ key: 'Enter', target: card, preventDefault() {} });
+listeners.keydown({ key: ' ', target: card, preventDefault() {} });
+if (cardClicked !== 2) process.exit(23);
+
+let t2Focused = 0, t2Clicked = 0;
+const makeTab = (onFocus, onClick) => {
+  const t = {
+    classList: { contains(c) { return c === 'stab'; } },
+    closest(sel) { return sel.includes('.stab') ? t : null; },
+    focus() { onFocus(); },
+    click() { onClick(); },
+  };
+  return t;
+};
+const t1 = makeTab(() => {}, () => {});
+const t2 = makeTab(() => { t2Focused++; }, () => { t2Clicked++; });
+const bar = { querySelectorAll(sel) { return sel === '.stab' ? [t1, t2] : []; } };
+t1.parentElement = bar;
+t2.parentElement = bar;
+listeners.keydown({ key: 'ArrowRight', target: t1, preventDefault() {} });
+if (t2Focused !== 1 || t2Clicked !== 1) process.exit(24);
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/map.js")], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 

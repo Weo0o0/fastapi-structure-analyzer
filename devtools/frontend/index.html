@@ -13,7 +13,7 @@
 
 <header>
   <div class="brand">
-    <!-- @tier xray --><button class="btn btn-ghost" id="btnTreeToggle" onclick="toggleTreeSidebar()" title="프로젝트 파일 트리 열기/닫기 (Cmd+B)">📂트리</button><!-- @end -->
+    <!-- @tier xray --><button class="btn btn-ghost" id="btnTreeToggle" onclick="toggleTreeSidebar()" title="프로젝트 파일 트리 열기/닫기 (Cmd+B)">트리</button><!-- @end -->
     <span class="brand-title" id="projTitle">FastAPI 구조 분석기</span>
     <span class="live-badge" id="liveBadge" tabindex="0" data-live-state="connecting" aria-describedby="liveStatusWidget">
       <span class="pulse-dot" aria-hidden="true"></span>
@@ -65,14 +65,14 @@
     <!-- @tier xray --><button class="btn btn-primary" onclick="openXrayPicker()" title="함수 내부 순서도·변수 변신·한 줄 해부·SQL 번역">함수 해부실</button><!-- @end -->
 
     <div class="more-wrap" id="moreWrap">
-      <button type="button" class="btn btn-ghost" id="btnMore" onclick="toggleMoreMenu(event)" title="나머지 도구">더 보기</button>
+      <button type="button" class="btn btn-ghost" id="btnMore" aria-expanded="false" aria-haspopup="menu" aria-controls="moreMenu" onclick="toggleMoreMenu(event)" title="나머지 도구">더 보기</button>
       <div class="more-menu" id="moreMenu" role="menu">
         <!-- @tier studio -->
-        <button type="button" class="more-item" role="menuitem" onclick="openDeepAnalysis('auth'); closeMoreMenu()" title="인증·인가 매트릭스 · 미들웨어·계약서 · 실시간 DB · 외부·테스트 커버리지">API 심층</button>
-        <button type="button" class="more-item" role="menuitem" onclick="openAudit(); closeMoreMenu()" title="보안 · 설계 · N+1 성능 자동 진단">진단</button>
-        <button type="button" class="more-item" role="menuitem" onclick="openSandbox(); closeMoreMenu()" title="로컬 서버 API 실행 + JWT 자동 주입 + SQLite Diff">API 테스트</button>
-        <button type="button" class="more-item" role="menuitem" onclick="openAlembic(); closeMoreMenu()" title="Alembic DB 마이그레이션 타임라인과 Drift">DB 이력</button>
-        <button type="button" class="more-item btn-err-idle" role="menuitem" id="btnLiveErr" onclick="openLiveErrors(); closeMoreMenu()" title="실시간 런타임 에러 및 지도 표시">에러 0</button>
+        <button type="button" class="more-item" role="menuitem" onclick="openDeepAnalysis('auth'); closeMoreMenu()" title="인증·인가, 요청·응답 규칙, 실제 DB, 테스트 범위를 봅니다">API 심층</button>
+        <button type="button" class="more-item" role="menuitem" onclick="openAudit(); closeMoreMenu()" title="숨겨진 비밀 값과 위험한 조회, 느린 목록 조회를 점검합니다">진단</button>
+        <button type="button" class="more-item" role="menuitem" onclick="openSandbox(); closeMoreMenu()" title="로컬 서버 API를 직접 호출하고 결과를 확인합니다">API 테스트</button>
+        <button type="button" class="more-item" role="menuitem" onclick="openAlembic(); closeMoreMenu()" title="테이블 구조 변화 이력과 코드 차이를 확인합니다">DB 이력</button>
+        <button type="button" class="more-item btn-err-idle" role="menuitem" id="btnLiveErr" onclick="openLiveErrors(); closeMoreMenu()" title="실행 중 오류와 로그를 확인합니다">에러 0</button>
         <!-- @end -->
         <button type="button" class="more-item" role="menuitem" onclick="openGlossary(); closeMoreMenu()" title="내 프로젝트 실제 코드로 파이썬·백엔드 원리를 배웁니다">원리 도감</button>
         <button type="button" class="more-item" role="menuitem" id="btnSnap" onclick="saveSnapshot(); closeMoreMenu()" title="수업 전 현재 코드 상태를 기준점으로 저장합니다">기준점</button>
@@ -89,13 +89,13 @@
   <div class="sub-stats" id="subStats">스캔 중...</div>
   <div class="legend">
     <span id="snapBadgeWrap"></span>
-    <span class="legend-item"><span class="swatch" style="background:#a78bba"></span>진입·설정</span>
-    <span class="legend-item"><span class="swatch" style="background:#6ea8fe"></span>API 입구</span>
-    <span class="legend-item"><span class="swatch" style="background:#b8a56a"></span>스키마</span>
-    <span class="legend-item"><span class="swatch" style="background:#c09a7a"></span>로직</span>
-    <span class="legend-item"><span class="swatch" style="background:#7a8fa0"></span>DB</span>
-    <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:#cbd5e1;white-space:nowrap;">
-      <input type="checkbox" id="hideEmptyInit" checked onchange="renderAll()" /> 빈 __init__ 숨김
+    <span class="legend-item"><span class="swatch swatch-entry"></span>진입·설정</span>
+    <span class="legend-item"><span class="swatch swatch-api"></span>API 입구</span>
+    <span class="legend-item"><span class="swatch swatch-schema"></span>스키마</span>
+    <span class="legend-item"><span class="swatch swatch-logic"></span>로직</span>
+    <span class="legend-item"><span class="swatch swatch-db"></span>DB</span>
+    <label class="legend-toggle">
+      <input type="checkbox" id="hideEmptyInit" checked onchange="renderAll()" /> 빈 패키지 파일 숨김
     </label>
   </div>
 </div>
@@ -107,7 +107,7 @@
   <aside class="tree-sidebar" id="treeSidebar">
     <div class="tree-head">
       <div style="display:flex;align-items:center;gap:6px;min-width:0;">
-        <span style="font-size:13.5px;font-weight:600;color:#fff;white-space:nowrap;">파일 트리</span>
+        <span style="font-size:var(--fs-body);font-weight:600;color:var(--text);white-space:nowrap;">파일 트리</span>
         <span class="tree-cnt" id="treeTotalCnt">0</span>
       </div>
       <button class="tree-mini-btn" onclick="toggleTreeSidebar(false)" title="사이드바 닫기 (Cmd+B)">닫기</button>
@@ -150,7 +150,7 @@
         <button class="btn" onclick="zoomWorld('erd', 0.87)">－ 축소</button>
         <button class="btn" onclick="resetWorldView('erd')">화면 맞춤</button>
         <button class="btn" onclick="resetNodePositions('erd')">자동 정렬</button>
-        <span class="erd-guide"><b>PK</b>=기본키 · <b>FK</b>=외래키 · 실선=FK(N:1) / 점선=relationship</span>
+        <span class="erd-guide"><b>기본키(PK)</b> · <b>외래키(FK)</b> · 실선=외래키 연결(N:1) / 점선=관계(relationship)</span>
       </div>
       <div id="erdWorld">
         <svg class="edges-layer" id="erdEdges" width="3200" height="2200"></svg>
@@ -166,8 +166,8 @@
           <span style="color:var(--muted);font-size:12px;margin-left:8px;" id="traceDesc"></span>
         </div>
         <div style="display:flex;gap:6px;">
-          <button class="btn btn-neon" onclick="playTraceAnimation()">다시 재생</button>
-          <button class="btn" onclick="clearTrace()">종료</button>
+          <button class="btn btn-ghost" onclick="playTraceAnimation()">다시 재생</button>
+          <button class="btn btn-ghost" onclick="clearTrace()">종료</button>
         </div>
       </div>
       <div class="trace-steps" id="traceSteps"></div>
@@ -179,7 +179,7 @@
     <div class="drawer-resizer" id="drawerResizer" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" title="드래그하여 너비 조절 · 더블클릭하면 기본 너비로"></div>
     <div class="drawer-head">
       <div style="min-width:0;">
-        <div class="mono" style="font-size:13px;font-weight:600;word-break:break-all;" id="dPath"></div>
+        <div class="mono text-path" style="font-size:var(--fs-body);font-weight:600;word-break:break-all;" id="dPath"></div>
         <div class="node-meta" id="dMeta"></div>
         <div style="font-size:12px;color:var(--muted);margin-top:4px;" id="dRoleDesc"></div>
       </div>
@@ -199,8 +199,8 @@
   <div class="modal gloss-modal">
     <div class="modal-head">
       <div>
-        <strong style="font-size:15px;color:var(--text);">원리 도감 · API 요청으로 배우는 FastAPI 6대 원리</strong>
-        <div style="font-size:12px;color:var(--muted);margin-top:2px;">요청이 들어와 응답이 나갈 때까지, 내 프로젝트에 실제로 쓰인 핵심 원리를 흐름 순서로 살펴봅니다.</div>
+        <strong class="modal-title">원리 도감 · API 요청으로 배우는 FastAPI 6대 원리</strong>
+        <div class="modal-subtitle">요청이 들어와 응답이 나갈 때까지, 내 프로젝트에 실제로 쓰인 핵심 원리를 흐름 순서로 살펴봅니다.</div>
       </div>
       <button class="btn btn-ghost" onclick="closeGlossary()">닫기 (ESC)</button>
     </div>
@@ -217,22 +217,22 @@
   <div class="xray-modal">
     <div class="xray-head">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
-              <strong id="xrayTitle" style="font-size:14.5px;color:#fff;">함수 해부실</strong>
+              <strong id="xrayTitle" class="modal-title">함수 해부실</strong>
         <select id="xrayFuncSelect" class="api-select" style="max-width:300px;" onchange="onXraySelectChange(this.value)">
           <option value="">함수 선택...</option>
         </select>
       </div>
       <div style="display:flex;gap:6px;">
-        <button class="btn" onclick="xrayJumpToSource()">원본 코드로</button>
-        <button class="btn" onclick="closeXray()">닫기 (ESC)</button>
+        <button class="btn btn-ghost" onclick="xrayJumpToSource()">원본 코드로</button>
+        <button class="btn btn-ghost" onclick="closeXray()">닫기 (ESC)</button>
       </div>
     </div>
     <div class="xray-tabs">
-      <button class="xtab active" data-xtab="flow" onclick="setXrayTab('flow')">순서도</button>
-      <button class="xtab" data-xtab="sim" onclick="setXrayTab('sim')">변수 변신</button>
-      <button class="xtab" data-xtab="oneliner" onclick="setXrayTab('oneliner')">한 줄 해부</button>
-      <button class="xtab" data-xtab="sql" onclick="setXrayTab('sql')">ORM → SQL</button>
-      <button class="xtab" data-xtab="relay" onclick="setXrayTab('relay')">호출 릴레이</button>
+      <button class="xtab active" data-xtab="flow" onclick="setXrayTab('flow')">실행 순서</button>
+      <button class="xtab" data-xtab="sim" onclick="setXrayTab('sim')">값이 바뀌는 과정</button>
+      <button class="xtab" data-xtab="oneliner" onclick="setXrayTab('oneliner')">한 줄씩 읽기</button>
+      <button class="xtab" data-xtab="sql" onclick="setXrayTab('sql')">DB 질문으로 번역</button>
+      <button class="xtab" data-xtab="relay" onclick="setXrayTab('relay')">이 함수가 부르는 함수</button>
     </div>
     <div class="xray-body" id="xrayBody">
       <div style="text-align:center;padding:40px;color:var(--muted);">해부할 함수를 선택해 주세요.</div>
@@ -247,19 +247,19 @@
   <div class="studio-modal">
     <div class="studio-head">
       <div>
-        <strong style="font-size:15px;color:#fff;">API 심층 분석 (인증·인가 · 미들웨어·계약서 · 실제 DB · 외부·테스트)</strong>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">백엔드 API의 접근제어(401/403), 요청 관문, 상태코드 계약, SQLite 실데이터, 테스트 커버리지를 한 화면에서 봅니다.</div>
+        <strong class="modal-title">API 심층 분석</strong>
+        <div class="modal-subtitle">API 접근 권한, 요청·응답 규칙, 실제 DB 내용, 테스트 범위를 한 화면에서 봅니다.</div>
       </div>
       <div style="display:flex;gap:6px;">
-        <button class="btn btn-deep" onclick="loadDeepTab(DEEP_TAB, true)">↻ 새로고침</button>
-        <button class="btn" onclick="closeStudioModal('deepBg')">닫기 (ESC)</button>
+        <button class="btn btn-ghost" onclick="loadDeepTab(DEEP_TAB, true)">새로고침</button>
+        <button class="btn btn-ghost" onclick="closeStudioModal('deepBg')">닫기 (ESC)</button>
       </div>
     </div>
     <div class="studio-tabs">
-      <button class="stab active" data-dtab="auth" onclick="loadDeepTab('auth')">① 인증·인가 매트릭스</button>
-      <button class="stab" data-dtab="contract" onclick="loadDeepTab('contract')">②③ 미들웨어 & API 계약서</button>
-      <button class="stab" data-dtab="db" onclick="loadDeepTab('db')">④ 실시간 DB & SQL</button>
-      <button class="stab" data-dtab="outbound" onclick="loadDeepTab('outbound')">⑤ 외부·업로드·테스트</button>
+      <button class="stab active" data-dtab="auth" onclick="loadDeepTab('auth')">인증·인가 매트릭스</button>
+      <button class="stab" data-dtab="contract" onclick="loadDeepTab('contract')">미들웨어 & API 계약서</button>
+      <button class="stab" data-dtab="db" onclick="loadDeepTab('db')">실시간 DB & SQL</button>
+      <button class="stab" data-dtab="outbound" onclick="loadDeepTab('outbound')">외부·업로드·테스트</button>
       <button class="stab" data-dtab="testmap" onclick="loadDeepTab('testmap')">테스트 지도</button>
       <button class="stab" data-dtab="envflow" onclick="loadDeepTab('envflow')">환경변수 흐름</button>
     </div>
@@ -272,12 +272,12 @@
   <div class="studio-modal">
     <div class="studio-head">
       <div>
-        <strong style="font-size:15px;color:#fff;">백엔드 보안 · 설계 · N+1 성능 자동 진단</strong>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">하드코딩 시크릿, SQLi, CORS, response_model 누락, N+1 쿼리·트랜잭션 함정을 자동 검사합니다.</div>
+        <strong class="modal-title">코드 진단</strong>
+        <div class="modal-subtitle">숨겨진 비밀 값과 위험한 조회, 느린 목록 조회를 찾아 보여 줍니다.</div>
       </div>
       <div style="display:flex;gap:6px;">
-        <button class="btn btn-audit" onclick="loadAudit()">↻ 다시 스캔</button>
-        <button class="btn" onclick="closeStudioModal('auditBg')">닫기 (ESC)</button>
+        <button class="btn btn-ghost" onclick="loadAudit()">다시 스캔</button>
+        <button class="btn btn-ghost" onclick="closeStudioModal('auditBg')">닫기 (ESC)</button>
       </div>
     </div>
     <div class="studio-tabs">
@@ -294,10 +294,10 @@
   <div class="studio-modal">
     <div class="studio-head">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <strong style="font-size:15px;color:#fff;">내장 API 실행 샌드박스</strong>
+        <strong class="modal-title">API 테스트</strong>
         <select id="sbEpSelect" class="api-select" style="max-width:300px;" onchange="loadSandboxSpec(this.value)"></select>
       </div>
-      <button class="btn" onclick="closeStudioModal('sandboxBg')">닫기 (ESC)</button>
+      <button class="btn btn-ghost" onclick="closeStudioModal('sandboxBg')">닫기 (ESC)</button>
     </div>
     <div class="studio-body" id="sandboxBody">API를 선택하세요.</div>
   </div>
@@ -308,12 +308,12 @@
   <div class="studio-modal">
     <div class="studio-head">
       <div>
-        <strong style="font-size:15px;color:#fff;">Alembic DB 마이그레이션 타임라인 & 모델 불일치 감지기</strong>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">버전별 테이블 변화 이력과 현재 models.py 간 미반영 컬럼(Drift)을 대조합니다.</div>
+        <strong class="modal-title">DB 이력</strong>
+        <div class="modal-subtitle">테이블 구조가 코드와 다른 곳이 있는지 시간 순으로 봅니다.</div>
       </div>
       <div style="display:flex;gap:6px;">
-        <button class="btn btn-alembic" onclick="loadAlembic()">↻ 다시 스캔</button>
-        <button class="btn" onclick="closeStudioModal('alembicBg')">닫기 (ESC)</button>
+        <button class="btn btn-ghost" onclick="loadAlembic()">다시 스캔</button>
+        <button class="btn btn-ghost" onclick="closeStudioModal('alembicBg')">닫기 (ESC)</button>
       </div>
     </div>
     <div class="studio-body" id="alembicBody">스캔 중...</div>
@@ -325,13 +325,13 @@
   <div class="studio-modal">
     <div class="studio-head">
       <div>
-        <strong style="font-size:15px;color:#fff;">실시간 런타임 에러 & 지도 점멸 관제 (logclean 연동)</strong>
-        <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">서버에서 500/예외가 터지면 지도의 해당 파일 블록이 빨간색으로 점멸합니다.</div>
+        <strong class="modal-title">실시간 에러·로그</strong>
+        <div class="modal-subtitle">실행 중 오류가 나면 지도에서 해당 파일을 알려 줍니다.</div>
       </div>
       <div style="display:flex;gap:6px;">
-        <button class="btn btn-fire" onclick="fireTestFlash()"> 점멸 테스트</button>
-        <button class="btn" onclick="clearLiveErrors()"> 전체 해소</button>
-        <button class="btn" onclick="closeStudioModal('liveErrBg')">닫기 (ESC)</button>
+        <button class="btn btn-ghost" onclick="fireTestFlash()">점멸 테스트</button>
+        <button class="btn btn-ghost" onclick="clearLiveErrors()">전체 해소</button>
+        <button class="btn btn-ghost" onclick="closeStudioModal('liveErrBg')">닫기 (ESC)</button>
       </div>
     </div>
     <div class="studio-tabs">
