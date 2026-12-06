@@ -94,6 +94,48 @@ def _is_dynamic_sql_arg(node: ast.AST) -> bool:
     return False
 
 
+def _safe_sql_interpolation(node: ast.AST, tree: ast.Module) -> bool:
+    if not isinstance(node, ast.JoinedStr):
+        return False
+    constants: set[str] = set()
+    allowlists: set[str] = set()
+    literals: set[str] = set()
+    for item in tree.body:
+        if isinstance(item, (ast.Assign, ast.AnnAssign)):
+            value = item.value
+            targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    if target.id.isupper() and isinstance(value, ast.Constant) and isinstance(value.value, str):
+                        constants.add(target.id)
+                    if isinstance(value, ast.Dict):
+                        allowlists.add(target.id)
+        for sub in ast.walk(item):
+            if isinstance(sub, ast.arg) and "Literal[" in codemap.safe_unparse(sub.annotation):
+                literals.add(sub.arg)
+    fields = [x.value for x in node.values if isinstance(x, ast.FormattedValue)]
+    return bool(fields) and all(
+        (isinstance(v, ast.Subscript) and isinstance(v.value, ast.Name) and v.value.id in allowlists)
+        or (isinstance(v, ast.Name) and v.id in constants | literals)
+        for v in fields
+    )
+
+
+def _is_static_string(node: ast.AST, tree: ast.Module) -> bool:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    if isinstance(node, ast.Name):
+        return any(
+            isinstance(item, ast.Assign)
+            and isinstance(item.value, ast.Constant)
+            and isinstance(item.value.value, str)
+            and item.value.value
+            and any(isinstance(target, ast.Name) and target.id == node.id for target in item.targets)
+            for item in tree.body
+        )
+    return False
+
+
 def _is_placeholder_secret(val: str) -> bool:
     low = val.strip().lower()
     return (
@@ -254,13 +296,14 @@ def run_audit(root: Path) -> dict[str, Any]:
                 # 2-3) SQL Injection 의심 (execute / text / raw 에 문자열 결합)
                 short_name = cname.split(".")[-1]
                 if short_name in ("execute", "executemany", "text", "raw") and node.args:
-                    if _is_dynamic_sql_arg(node.args[0]):
+                    if _is_dynamic_sql_arg(node.args[0]) and not _safe_sql_interpolation(node.args[0], tree):
                         add_finding(
                             "SEC-003", "CRITICAL", "SECURITY",
                             "문자열 결합 기반 SQL 쿼리 (SQL 인젝션 위험)",
                             rel, node.lineno, lines[node.lineno - 1],
                             "사용자 입력이 SQL 문장에 그대로 끼어들면 공격자가 DB 전체 데이터를 탈취하거나 삭제할 수 있습니다.",
                             "ORM 메서드(`.where(Book.id == book_id)`) 또는 파라미터 바인딩(`text('SELECT ... WHERE id=:id'), {'id': book_id}`)을 사용하세요.",
+                            what="SQL 문장 안에 사용자가 보낸 글자가 그대로 섞여 들어가는 상태입니다.",
                         )
 
                 # 2-4) 위험 실행 함수 (eval / exec / pickle.loads / shell=True)
@@ -275,6 +318,8 @@ def run_audit(root: Path) -> dict[str, Any]:
                 if short_name in ("run", "Popen", "call", "check_output"):
                     for kw in node.keywords:
                         if kw.arg == "shell" and _u(kw.value) == "True":
+                            if node.args and not _is_static_string(node.args[0], tree):
+                                continue
                             add_finding(
                                 "SEC-004", "HIGH", "SECURITY",
                                 "subprocess(..., shell=True) 명령 주입 위험",
@@ -435,6 +480,8 @@ def run_audit(root: Path) -> dict[str, Any]:
                     "`skip: int = 0, limit: int = 20` 쿼리 파라미터를 추가해 한 번에 반환할 최대 건수를 제한하세요.",
                 )
 
+    from audit_rules_kisa import run_rules
+    run_rules(root, proj, add_finding)
     findings.sort(key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), x["file"], x["line"]))
 
     by_sev = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
