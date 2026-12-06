@@ -16,6 +16,7 @@ import db_diff
 import envflow_engine
 import loglevel_engine
 import outbound_coverage
+import rule_catalog
 import testmap_engine
 
 from ..deps import get_root
@@ -26,6 +27,11 @@ router = APIRouter(prefix="/api", tags=["심층 분석·진단"])
 @router.get("/audit", summary="보안·설계·N+1 진단")
 def audit(root: Path = Depends(get_root)) -> Any:
     return audit_engine.run_audit(root)
+
+
+@router.get("/rules", summary="규칙 도감 (전체 규칙과 현재 프로젝트 탐지 건수)")
+def rules_catalog(category: str | None = Query(None), root: Path = Depends(get_root)) -> Any:
+    return rule_catalog.build_rules_catalog(root, category=category)
 
 
 @router.get("/auth_matrix", summary="인증·인가 매트릭스 (401/403)")

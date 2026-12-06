@@ -7,14 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+import rule_catalog
 import testmap_engine
 from audit_rules_kisa import _functions, _parse_project, _text
 
 COUNTER_ATTRS = re.compile(r"^(?:stock|quantity|qty|count|remaining|available|balance|seats|inventory|points|credits)$", re.I)
 CHECK_NAME_RE = re.compile(r"^(?:(?:find|get|exists|has|count|is)_\w+|first|one_or_none|scalar|count|exists)$", re.I)
-WHAT = ("은행 창구에서 잔액을 보고 있는 동안 다른 창구가 먼저 출금하는 상황과 같습니다.",
-        "두 요청이 같은 값을 확인하면 재고가 음수가 되거나 중복·한도 초과 데이터가 생길 수 있습니다.",
-        "조건부 UPDATE … WHERE stock >= 1 후 rowcount를 확인하거나, 유니크 제약과 IntegrityError 처리 또는 with_for_update()를 사용하세요. SQLite는 FOR UPDATE를 무시하므로 동시성 시험은 PostgreSQL에서 해야 정확합니다.")
+WHAT = rule_catalog.RACE_WHAT
 _COMPARE = (ast.GtE, ast.Gt, ast.LtE, ast.Lt, ast.NotEq)
 
 

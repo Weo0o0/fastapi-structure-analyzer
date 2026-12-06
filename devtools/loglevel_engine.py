@@ -359,11 +359,15 @@ def _has_truthy_exc_info(call: ast.Call) -> bool:
     return False
 
 
-def _finding(id_: str, sev: str, title: str, file: str, line: int, what: str, why: str, fix: str,
+def _finding(id_: str, sev: str, title: str, file: str, line: int, what: str, why: str, fix: str | None = None,
              extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    import rule_catalog
     out: dict[str, Any] = {
         "id": id_, "suspected": True, "severity": sev, "title": title,
-        "file": file, "line": line, "what": what, "why": why, "fix": fix, "lesson": "P28",
+        "file": file, "line": line, "what": what, "why": why,
+        "fix": fix if fix is not None else rule_catalog.get_fix(id_),
+        "lesson": rule_catalog.get_lesson(id_),
+        "caveat": rule_catalog.get_caveat(id_),
     }
     if extra:
         out.update(extra)
@@ -703,7 +707,6 @@ def _analyze(root: Path, codemap: Any, envflow_engine: Any, warnings: list[str])
             "LOG-001", "LOW", "로깅 설정이 없는데 로거/print를 씀(의심)", first_loc["file"], first_loc["line"],
             "프로젝트에 logging.basicConfig / dictConfig / 루트 로거 설정이 보이지 않는데 로거 호출이나 print()가 있습니다.",
             "Python 루트 로거의 기본 수준은 WARNING이라 설정 없이 쓴 logger.info()·logger.debug() 로그는 화면에 보이지 않습니다.",
-            "앱 시작 지점에 logging.basicConfig(level=logging.INFO) 또는 setup_logging(LOG_LEVEL) 설정을 추가하세요.",
         ))
 
     if not level_from_env:
@@ -716,7 +719,6 @@ def _analyze(root: Path, codemap: Any, envflow_engine: Any, warnings: list[str])
                 "LOG-002", "MEDIUM", "수준이 DEBUG로 고정됨(의심)", fpath, ln,
                 "로그 수준이 코드에 DEBUG 상수로 고정되어 있습니다.",
                 "운영 환경에서도 상세한 DEBUG 로그가 대량으로 쌓여 디스크를 채우거나 민감 정보가 섞일 수 있습니다.",
-                "LOG_LEVEL = os.getenv('LOG_LEVEL', 'INFO') 로 환경변수에서 로그 수준을 받도록 바꾸세요.",
             ))
 
     if print_locs:
@@ -724,7 +726,6 @@ def _analyze(root: Path, codemap: Any, envflow_engine: Any, warnings: list[str])
             "LOG-003", "LOW", "라우터/서비스에 print() 사용(의심)", print_locs[0]["file"], print_locs[0]["line"],
             f"라우터·서비스 코드에서 print() 호출이 {len(print_locs)}건 발견되었습니다.",
             "print()는 로그 수준 필터링·타임스탬프·요청 ID·JSON 포맷을 쓸 수 없어 운영 추적에 불리합니다.",
-            "logger = logging.getLogger(__name__) 를 만들고 logger.info(...) / logger.warning(...) 로 바꾸세요.",
             extra={"locations": print_locs[:10]},
         ))
 
@@ -737,7 +738,6 @@ def _analyze(root: Path, codemap: Any, envflow_engine: Any, warnings: list[str])
             "LOG-004", "LOW", "예외를 삼키는 except(의심)", fpath, ln,
             "except 블록이 pass/continue 등으로 끝나고 아무 로그도 남기지 않습니다.",
             "예외가 발생해도 흔적이 남지 않아 장애 원인을 찾기 매우 어려워집니다.",
-            "최소한 logger.warning('...', exc_info=True) 또는 logger.exception('...') 으로 원인을 기록하세요.",
         ))
 
     seen_ne: set[tuple[str, int]] = set()
@@ -749,7 +749,6 @@ def _analyze(root: Path, codemap: Any, envflow_engine: Any, warnings: list[str])
             "LOG-005", "LOW", "예외를 logger.error()로만 남김(스택트레이스 유실 의심)", fpath, ln,
             "except 블록 안에서 exc_info=True 없이 logger.error() 를 호출하고 있습니다.",
             "예외 메시지 한 줄만 남고 어느 줄에서 터졌는지(스택트레이스)가 사라져 디버깅이 어렵습니다.",
-            "logger.exception('처리 실패') 또는 logger.error('처리 실패: %s', e, exc_info=True) 를 쓰세요.",
         ))
 
     findings.sort(key=lambda f: (f["id"], f["file"], f["line"]))
