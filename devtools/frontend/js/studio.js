@@ -1,8 +1,16 @@
 // js/studio.js — 스튜디오 기능 (xray.js 위에 덧씌움: 추적·진단·샌드박스·에러 점멸)
 // 전역 함수/변수를 공유합니다. index.html에서 map.js → xray.js → studio.js 순서로 불러와야 합니다.
 document.addEventListener("click", (e) => {
+  const auditBtn = e.target.closest("[data-audit-cat],[data-audit-sev],[data-audit-lesson]");
+  if (auditBtn) {
+    if (auditBtn.dataset.auditCat) setAuditFilter(auditBtn.dataset.auditCat);
+    if (auditBtn.dataset.auditSev) setAuditSev(auditBtn.dataset.auditSev);
+    if (auditBtn.dataset.auditLesson) setAuditLesson(auditBtn.dataset.auditLesson);
+    return;
+  }
   const link = e.target.closest("[data-jump]");
   if (!link) return;
+  if (link.closest("#auditBg")) closeStudioModal("auditBg");
   if (link.dataset.jump.endsWith(".py")) jumpCode(link.dataset.jump, Number(link.dataset.line) || 1);
   else onTreeFileClick(link.dataset.jump, false);
 });
@@ -27,6 +35,13 @@ const LESSON_URLS = {
   P26: LESSON_BASE_URL + "s8/p26/s8-p26-01.html",
   P27: LESSON_BASE_URL + "s8/p27/s8-p27-01.html",
   P28: LESSON_BASE_URL + "s8/p28/s8-p28-01.html",
+  P29: LESSON_BASE_URL + "s9/p29/s9-p29-01.html",
+  P30: LESSON_BASE_URL + "s9/p30/s9-p30-01.html",
+  P31: LESSON_BASE_URL + "s9/p31/s9-p31-01.html",
+  P32: LESSON_BASE_URL + "s9/p32/s9-p32-01.html",
+  P33: LESSON_BASE_URL + "s10/p33/s10-p33-01.html",
+  P34: LESSON_BASE_URL + "s10/p34/s10-p34-01.html",
+  P35: LESSON_BASE_URL + "s10/p35/s10-p35-01.html",
 };
 function lessonChip(code) {
   const key = String(code || "").trim();
@@ -558,54 +573,92 @@ function renderTraceScopedDrawer() {
 /* ================== 보안·설계·N+1 진단 모달 ================== */
 let AUDIT_DATA = null;
 let AUDIT_FILTER = "ALL";
+let AUDIT_SEV = "ALL";
+let AUDIT_LESSON = "ALL";
 function openAudit() { document.getElementById("auditBg").classList.add("open"); loadAudit(); }
 async function loadAudit() {
-  document.getElementById("auditBody").innerHTML = `<div style="text-align:center;padding:36px;color:var(--muted);"> 정밀 진단 중...</div>`;
+  document.getElementById("auditBody").innerHTML = `<div style="text-align:center;padding:36px;color:var(--muted);">정밀 진단 중...</div>`;
   const res = await fetch("/api/audit");
   AUDIT_DATA = await res.json();
   renderAudit();
 }
 function setAuditFilter(cat) { AUDIT_FILTER = cat; renderAudit(); }
+function setAuditSev(sev) { AUDIT_SEV = sev; renderAudit(); }
+function setAuditLesson(lesson) { AUDIT_LESSON = lesson; renderAudit(); }
 function renderAudit() {
   if (!AUDIT_DATA) return;
   const d = AUDIT_DATA;
-  const scoreColor = d.score >= 85 ? "#00E676" : (d.score >= 60 ? "#FFD600" : "#FF5252");
-  const filtered = d.findings.filter(f => AUDIT_FILTER === "ALL" || f.category === AUDIT_FILTER);
+  const sev = d.by_severity || {};
+  const byCat = d.by_category || {};
+  const byLesson = d.by_lesson || {};
+  const findings = Array.isArray(d.findings) ? d.findings : [];
+  const lessons = Object.keys(byLesson).sort();
+  const score = Number(d.score || 0);
+  const scoreGrade = d.grade || "?";
+  const scoreClass = score >= 85 ? "score-good" : (score >= 60 ? "score-warn" : "score-bad");
+  const catLabel = { ALL: "전체", SECURITY: "보안", DESIGN: "설계", PERF_DB: "DB·N+1" };
+  const sevLabel = { ALL: "전체", CRITICAL: "CRITICAL", HIGH: "HIGH", MEDIUM: "MEDIUM", LOW: "LOW" };
+  const catBtn = (key) => {
+    const count = key === "ALL" ? (d.total || findings.length) : (byCat[key] || 0);
+    const n = key === "ALL" ? "" : (count ? ` (${count})` : "");
+    return `<button class="seg-btn ${AUDIT_FILTER===key?'active':''}" data-audit-cat="${esc(key)}">${esc(catLabel[key])}${n}</button>`;
+  };
+  const sevBtn = (key) => {
+    const count = key === "ALL" ? (d.total || findings.length) : (sev[key] || 0);
+    const n = count ? ` (${count})` : "";
+    return `<button class="seg-btn ${AUDIT_SEV===key?'active':''}" data-audit-sev="${esc(key)}">${esc(sevLabel[key])}${n}</button>`;
+  };
+  const lessonBtn = (key) => {
+    const count = key === "ALL" ? (d.total || findings.length) : (byLesson[key] || 0);
+    if (key !== "ALL" && !count) return "";
+    const n = count ? ` (${count})` : "";
+    return `<button class="seg-btn ${AUDIT_LESSON===key?'active':''}" data-audit-lesson="${esc(key)}">${esc(key === "ALL" ? "전체 레슨" : key)}${n}</button>`;
+  };
+  const filtered = findings.filter(f => (AUDIT_FILTER === "ALL" || f.category === AUDIT_FILTER) && (AUDIT_SEV === "ALL" || f.severity === AUDIT_SEV) && (AUDIT_LESSON === "ALL" || String(f.lesson || "") === AUDIT_LESSON));
+  const suspectedCount = typeof d.suspected === "number" ? d.suspected : findings.filter(f => f.verdict === "suspected").length;
   document.getElementById("auditBody").innerHTML = `
     <div class="score-hero">
       <div style="display:flex;align-items:center;gap:14px;">
-        <div class="score-circle" style="border-color:${scoreColor};color:${scoreColor};">
-          <span style="font-size:20px;line-height:1;">${d.score}</span><span style="font-size:11px;">${esc(d.grade)}등급</span>
+        <div class="score-circle ${scoreClass}">
+          <span style="font-size:20px;line-height:1;">${esc(score)}</span><span style="font-size:11px;">${esc(scoreGrade)}등급</span>
         </div>
         <div>
-          <strong style="font-size:15px;color:#fff;">백엔드 보안 · 설계 · DB 건강 점수</strong>
+          <strong style="font-size:15px;color:var(--text);">백엔드 보안 · 설계 · DB 건강 점수</strong>
           <div style="font-size:12px;color:var(--muted);margin-top:4px;">
-            CRITICAL <b style="color:#ff8a80;">${d.by_severity.CRITICAL}</b> · HIGH <b style="color:#ffd180;">${d.by_severity.HIGH}</b> · MEDIUM <b style="color:#fff176;">${d.by_severity.MEDIUM}</b> · LOW <b style="color:#8beeff;">${d.by_severity.LOW}</b>
+            CRITICAL <b class="sev-text sev-CRITICAL">${esc(sev.CRITICAL || 0)}</b> · HIGH <b class="sev-text sev-HIGH">${esc(sev.HIGH || 0)}</b> · MEDIUM <b class="sev-text sev-MEDIUM">${esc(sev.MEDIUM || 0)}</b> · LOW <b class="sev-text sev-LOW">${esc(sev.LOW || 0)}</b>
+            <span class="mini-chip" style="margin-left:6px;">의심 ${esc(suspectedCount)}건</span>
           </div>
         </div>
       </div>
-      <div class="seg-toggle">
-        <button class="seg-btn ${AUDIT_FILTER==='ALL'?'active':''}" onclick="setAuditFilter('ALL')">전체 (${d.total})</button>
-        <button class="seg-btn ${AUDIT_FILTER==='SECURITY'?'active':''}" onclick="setAuditFilter('SECURITY')"> 보안 (${d.by_category.SECURITY})</button>
-        <button class="seg-btn ${AUDIT_FILTER==='DESIGN'?'active':''}" onclick="setAuditFilter('DESIGN')"> 설계 (${d.by_category.DESIGN})</button>
-        <button class="seg-btn ${AUDIT_FILTER==='PERF_DB'?'active':''}" onclick="setAuditFilter('PERF_DB')"> DB·N+1 (${d.by_category.PERF_DB})</button>
+      <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;">
+        <div class="seg-toggle">${["ALL","SECURITY","DESIGN","PERF_DB"].map(catBtn).join("")}</div>
+        <div class="seg-toggle">${["ALL","CRITICAL","HIGH","MEDIUM","LOW"].map(sevBtn).join("")}</div>
+        <div class="seg-toggle">${["ALL", ...lessons].map(lessonBtn).join("")}</div>
       </div>
     </div>
-    ${filtered.length ? filtered.map(it => `
+    ${d.error ? `<div class="sec-box">${esc(d.error)}</div>` : ""}
+    ${filtered.length ? filtered.map(it => {
+      const func = it.func ? ` · ${esc(it.func)}` : "";
+      const line = Number(it.line) || 1;
+      const verdict = it.verdict === "suspected" ? `<span class="mini-chip">의심</span>` : "";
+      return `
       <div class="finding-card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
           <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
             <span class="sev-pill sev-${esc(it.severity)}">${esc(it.severity)}</span>
             <span class="mono" style="font-size:11px;color:var(--muted);">${esc(it.id)}</span>
-            <strong style="font-size:13px;color:#fff;">${esc(it.title)}</strong>
+            ${verdict}
+            ${it.lesson ? lessonChip(it.lesson) : ""}
+            <strong style="font-size:13px;color:var(--text);">${esc(it.title)}</strong>
           </div>
-          <span class="line-jump mono" onclick="closeStudioModal('auditBg'); ${it.file.endsWith('.py') ? `jumpCode('${esc(it.file)}', ${it.line})` : `onTreeFileClick('${esc(it.file)}', false)`};">${esc(it.file)}:${it.line} →</span>
+          <span class="line-jump mono" data-jump="${esc(it.file)}" data-line="${line}">${esc(it.file)}:${line}${func} →</span>
         </div>
-        <pre class="mini-pre mono" style="margin-bottom:7px;">${esc(it.snippet)}</pre>
-        <div style="font-size:12px;color:#fecaca;margin-bottom:4px;"> <b>위험/원인:</b> ${esc(it.risk)}</div>
-        <div style="font-size:12px;color:#bbf7d0;"> <b>해결 방법:</b> ${esc(it.fix)}</div>
-      </div>
-    `).join("") : `<div style="text-align:center;padding:40px;color:var(--green);font-weight:700;"> 감지된 위험 항목이 없습니다!</div>`}
+        <pre class="mini-pre mono" style="margin-bottom:7px;">${esc(it.snippet || "")}</pre>
+        ${it.what ? `<div class="finding-desc"><b>무엇인가요?</b> ${esc(it.what)}</div>` : ""}
+        <div class="finding-desc"><b>왜 위험한가요?</b> ${esc(it.risk || "")}</div>
+        <div class="finding-desc"><b>어떻게 고치나요?</b> ${esc(it.fix || "")}</div>
+      </div>`;
+    }).join("") : `<div class="sec-box" style="text-align:center;padding:24px;color:var(--muted);">선택한 조건에 해당하는 진단이 없습니다.</div>`}
   `;
 }
 

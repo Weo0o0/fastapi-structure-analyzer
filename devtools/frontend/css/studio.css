@@ -62,36 +62,46 @@
   .stab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
   .studio-body { flex: 1; overflow-y: auto; padding: 15px 17px 28px; }
 
-  /* 진단/통계 카드 */
+  /* 인증 배지 & 파이프라인 */
+  .auth-PUBLIC { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+  .auth-AUTH_REQUIRED { background: transparent; color: var(--gold); border: 1px solid var(--line); }
+  .auth-RBAC_OR_OWNER { background: transparent; color: var(--purple); border: 1px solid var(--line); }
+  .pipe-row { display: flex; gap: 8px; align-items: stretch; overflow-x: auto; padding-bottom: 4px; margin-bottom: 14px; }
+  .pipe-box {
+    min-width: 210px; flex: 1; background: var(--surface); border: 1px solid var(--line);
+    border-top: 2px solid var(--accent); border-radius: 6px; padding: 10px 11px;
+  }
+/* day5:start */
   .score-hero {
     display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
-    background: #101723; border: 1px solid #26364d; border-radius: 12px; padding: 13px 16px; margin-bottom: 14px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 13px 16px; margin-bottom: 14px;
   }
   .score-circle {
     width: 68px; height: 68px; border-radius: 50%; flex-shrink: 0;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    font-weight: 600; border: 3px solid var(--green); color: var(--green); background: rgba(0,230,118,0.08);
+    font-weight: 600; border: 1px solid var(--line); color: var(--muted); background: transparent;
   }
-  .sev-pill { font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 5px; white-space: nowrap; }
-  .sev-CRITICAL { background: rgba(255,59,59,0.25); color: #ff8a80; border: 1px solid #ff5252; }
-  .sev-HIGH { background: rgba(255,145,0,0.22); color: #ffd180; border: 1px solid #ff9100; }
-  .sev-MEDIUM { background: rgba(255,214,0,0.18); color: #fff176; border: 1px solid #ffd600; }
-  .sev-LOW { background: rgba(0,229,255,0.15); color: #8beeff; border: 1px solid #00e5ff; }
-  .finding-card { background: #101723; border: 1px solid #243349; border-radius: 10px; padding: 11px 13px; margin-bottom: 10px; }
-
-  /* 인증 배지 & 파이프라인 */
-  .auth-PUBLIC { background: rgba(148,163,184,0.16); color: #cbd5e1; border: 1px solid #475569; }
-  .auth-AUTH_REQUIRED { background: rgba(255,214,0,0.16); color: #ffe57f; border: 1px solid #ffd600; }
-  .auth-RBAC_OR_OWNER { background: rgba(224,64,251,0.18); color: #f5b3ff; border: 1px solid #e040fb; }
-  .pipe-row { display: flex; gap: 8px; align-items: stretch; overflow-x: auto; padding-bottom: 4px; margin-bottom: 14px; }
-  .pipe-box {
-    min-width: 210px; flex: 1; background: #101723; border: 1px solid #263852;
-    border-top: 3px solid var(--cyan); border-radius: 10px; padding: 10px 11px;
-  }
-  .code-pill { font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: 5px; margin: 2px 4px 2px 0; display: inline-block; }
-  .cp-ok { background: rgba(0,230,118,0.16); color: #69f0ae; border: 1px solid rgba(0,230,118,0.45); }
-  .cp-err { background: rgba(255,82,82,0.16); color: #ff9b9b; border: 1px solid rgba(255,82,82,0.45); }
-  .cp-val { background: rgba(255,214,0,0.14); color: #ffe57f; border: 1px solid rgba(255,214,0,0.4); }
+  .score-circle.score-good { color: var(--green); border-color: var(--green); }
+  .score-circle.score-warn { color: var(--gold); border-color: var(--gold); }
+  .score-circle.score-bad { color: var(--red); border-color: var(--red); }
+  .sev-pill { font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 5px; white-space: nowrap; background: transparent; border: 1px solid var(--line); color: var(--muted); }
+  .sev-CRITICAL { color: var(--red); border-color: var(--red); }
+  .sev-HIGH { color: var(--orange); border-color: var(--orange); }
+  .sev-MEDIUM { color: var(--gold); border-color: var(--gold); }
+  .sev-LOW { color: var(--accent); border-color: var(--accent); }
+  .sev-text.sev-CRITICAL { color: var(--red); }
+  .sev-text.sev-HIGH { color: var(--orange); }
+  .sev-text.sev-MEDIUM { color: var(--gold); }
+  .sev-text.sev-LOW { color: var(--accent); }
+  .finding-card { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 11px 13px; margin-bottom: 10px; }
+  .finding-desc { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.55; }
+  .finding-desc b { color: var(--text); font-weight: 600; }
+  .code-pill { font-size: 10.5px; font-weight: 600; padding: 2px 6px; border-radius: 5px; margin: 2px 4px 2px 0; display: inline-block; background: transparent; border: 1px solid var(--line); color: var(--muted); }
+  .cp-ok { color: var(--green); border-color: var(--green); }
+  .cp-err { color: var(--red); border-color: var(--red); }
+  .cp-val { color: var(--gold); border-color: var(--gold); }
+  .sec-box { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 11px 12px; margin-bottom: 11px; }
+/* day5:end */
 
   /* 샌드박스 & DB Diff */
   .sb-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }

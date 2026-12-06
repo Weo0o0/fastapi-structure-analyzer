@@ -290,5 +290,45 @@ class XraySnippetTests(unittest.TestCase):
         self.assertNotIn("nullable=Fal…", out)
 
 
+class Day5UiStringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (REPO / "devtools/frontend/index.html").read_text(encoding="utf-8")
+        cls.css = (REPO / "devtools/frontend/css/studio.css").read_text(encoding="utf-8")
+        cls.js = (REPO / "devtools/frontend/js/studio.js").read_text(encoding="utf-8")
+        cls.audit = cls.js.split("function renderAudit()", 1)[1].split("/* ================== 내장 API 샌드박스", 1)[0]
+        cls.day5_css = cls.css.split("/* day5:start */", 1)[1].split("/* day5:end */", 1)[0]
+
+    def test_case28_renderAudit_uses_what_lesson_verdict_and_esc(self):
+        for token in ("it.what", "it.lesson", "it.verdict", "by_lesson", "suspected", "esc("):
+            self.assertIn(token, self.audit)
+        for token in ("무엇인가요?", "왜 위험한가요?", "어떻게 고치나요?", 'data-jump="${esc(it.file)}"', "lessonChip(it.lesson)"):
+            self.assertIn(token, self.audit)
+        self.assertNotRegex(self.audit, r"onclick\s*=\s*['\"][^'\"]*esc\(")
+
+    def test_u1_day5_css_has_no_hex_literals(self):
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", self.day5_css))
+
+    def test_u2_day5_audit_render_has_no_emoji(self):
+        self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", self.audit))
+
+    def test_u3_no_external_resources(self):
+        for content in (self.html, self.css, self.js):
+            self.assertIsNone(re.search(r"(?:<script[^>]+src|<link[^>]+href|@import|url\()\s*['\"]?https?://", content, re.I))
+
+    def test_u4_deep_tab_selector_still_modal_scoped(self):
+        body = self.js.split("async function loadDeepTab(", 1)[1].split("function setAuthFilter", 1)[0]
+        self.assertIn('querySelectorAll("#deepBg .stab")', body)
+        self.assertNotIn('querySelectorAll(".stab")', body)
+
+    def test_u5_audit_lesson_links_and_no_glow_shadow(self):
+        helper = self.js.split("function lessonChip(", 1)[1].split("function copyStudioText(", 1)[0]
+        self.assertIn('rel="noopener noreferrer"', helper)
+        self.assertIn('target="_blank"', helper)
+        self.assertNotIn("box-shadow", self.day5_css)
+        for url in ("s9/p29/s9-p29-01.html", "s9/p30/s9-p30-01.html", "s9/p31/s9-p31-01.html", "s9/p32/s9-p32-01.html", "s10/p33/s10-p33-01.html", "s10/p34/s10-p34-01.html", "s10/p35/s10-p35-01.html"):
+            self.assertIn(url, self.js)
+
+
 if __name__ == "__main__":
     unittest.main()
