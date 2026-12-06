@@ -803,7 +803,7 @@ function renderAudit() {
     </div>
     <div class="audit-filters">
       <div class="seg-toggle">${["ALL","SECURITY","DESIGN","PERF_DB"].map(catBtn).join("")}</div>
-      <details class="disclose">
+      <details class="disclose"${AUDIT_SEV !== "ALL" || AUDIT_LESSON !== "ALL" ? " open" : ""}>
         <summary>위험도·레슨 필터</summary>
         <div class="disclose-body">
           <div class="seg-toggle">${["ALL","CRITICAL","HIGH","MEDIUM","LOW"].map(sevBtn).join("")}</div>
