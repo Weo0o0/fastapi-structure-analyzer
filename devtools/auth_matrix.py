@@ -219,14 +219,14 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
             fn_src = "\n".join(lines[fn_node.lineno - 1 : getattr(fn_node, "end_lineno", fn_node.lineno)])
             if "OAuth2PasswordRequestForm" in fn_src:
                 uses_oauth_form = True
-            if 403 in ep_codes and OWNER_CHECK_RE.search(fn_src) and re.search(r"(!=|==|\bin\b|\bnot in\b)", fn_src):
+            if OWNER_CHECK_RE.search(fn_src) and re.search(r"(!=|==|\bin\b|\bnot in\b)", fn_src):
                 has_owner_guard = True
 
             # 함수 본문에서 호출하는 서비스/보조 함수의 401/403 및 소유자 체크도 전파
             for sub_rel, called in source_index.called_functions(rel, fn_node):
                 ep_codes |= _extract_status_codes(called, codemap)
                 called_src = "\n".join(source_index.lines.get(sub_rel, [])[called.lineno - 1:getattr(called, "end_lineno", called.lineno)])
-                if called.name in ("check_can_modify", "check_owner", "check_is_owner") or (403 in _extract_status_codes(called, codemap) and OWNER_CHECK_RE.search(called_src) and re.search(r"(!=|==|\bin\b|\bnot in\b)", called_src)):
+                if called.name in ("check_can_modify", "check_owner", "check_is_owner") or (OWNER_CHECK_RE.search(called_src) and re.search(r"(!=|==|\bin\b|\bnot in\b)", called_src)):
                     has_owner_guard = True
 
         auth_deps: list[str] = []
@@ -247,7 +247,7 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
             auth_deps = []
             role_deps = []
         requires_auth = not public_entry and (bool(auth_deps) or (401 in ep_codes))
-        requires_role_or_owner = not public_entry and (bool(role_deps) or (403 in ep_codes) or (requires_auth and has_owner_guard))
+        requires_role_or_owner = not public_entry and (bool(role_deps) or (403 in ep_codes))
 
         if requires_role_or_owner:
             level = "RBAC_OR_OWNER"
