@@ -11,6 +11,10 @@ let DRAWER_TAB = "info"; // "info" | "code" | "principle"
 let SHOW_HINTS = false;
 let ONLY_CHANGED = false;
 let SNAPSHOT = null;
+let GLOSSARY_DATA = [];
+let GLOSSARY_ACTIVE_ID = "decorator";
+let GLOSSARY_HIGHLIGHT = null; // { id, shortTitle, files: Set<string> }
+let GLOSSARY_EVENTS_BOUND = false;
 let CODE_CACHE = {}; // path -> { content, hints, principles }
 let LAST_FP = "";
 
@@ -170,36 +174,220 @@ function ensureErdPositions(models) {
   });
 }
 
-async function loadMap(manual = false) {
-  const res = await fetch("/api/map");
-  DATA = await res.json();
-  CODE_CACHE = {};
-  loadLocalState();
-  ensureCanvasPositions(visibleFiles());
-  ensureErdPositions(DATA.models || []);
-  populateApiSelect();
-  renderAll();
-  if (SELECTED_FILE && DATA.files.some(f => f.path === SELECTED_FILE)) renderDrawer();
-  if (ACTIVE_TRACE) {
-    const updated = DATA.endpoints.find(e => e.id === ACTIVE_TRACE.id);
-    if (updated) { ACTIVE_TRACE = updated; renderTraceDock(); }
-    else clearTrace();
+const LIVE_STATUS_META = {
+  connecting: { label: "확인 중" },
+  connected: { label: "실시간 감시" },
+  error: { label: "연결 오류" },
+  disconnected: { label: "연결 끊김" },
+};
+const LIVE_DISCONNECT_THRESHOLD = 2;
+const LIVE_POLL_TIMEOUT_MS = 3500;
+let LIVE_STATE = "connecting";
+let LIVE_FAIL_COUNT = 0;
+let LIVE_POLL_IN_FLIGHT = false;
+
+function formatLiveTime(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+function ensureLiveBadgeWidget() {
+  const badge = document.getElementById("liveBadge") || document.querySelector(".live-badge");
+  if (!badge) return null;
+  if (!badge.id) badge.id = "liveBadge";
+  if (!badge.hasAttribute("tabindex")) badge.setAttribute("tabindex", "0");
+  if (!badge.hasAttribute("aria-describedby")) badge.setAttribute("aria-describedby", "liveStatusWidget");
+  if (!badge.querySelector(".live-status-widget")) {
+    badge.innerHTML =
+      `<span class="pulse-dot" aria-hidden="true"></span>` +
+      `<span class="live-badge-text">실시간</span>` +
+      `<span class="live-status-widget" id="liveStatusWidget" role="tooltip">` +
+        `<span class="live-widget-head">` +
+          `<span class="live-widget-title">실시간 감시 상태</span>` +
+          `<span class="live-widget-current" id="liveWidgetCurrent" data-state="connecting">확인 중</span>` +
+        `</span>` +
+        `<span class="live-widget-list">` +
+          `<span class="live-widget-row" data-state="connected">` +
+            `<span class="live-widget-dot dot-connected" aria-hidden="true"></span>` +
+            `<span class="live-widget-body">` +
+              `<span class="live-widget-name">초록색 · 실시간 감시</span>` +
+              `<span class="live-widget-desc">서버와 정상 연결되어 파일 변경을 감시 중</span>` +
+            `</span>` +
+          `</span>` +
+          `<span class="live-widget-row" data-state="error">` +
+            `<span class="live-widget-dot dot-error" aria-hidden="true"></span>` +
+            `<span class="live-widget-body">` +
+              `<span class="live-widget-name">주황색 · 연결 오류</span>` +
+              `<span class="live-widget-desc">서버 응답 오류 또는 일시적 지연으로 재시도 중</span>` +
+            `</span>` +
+          `</span>` +
+          `<span class="live-widget-row" data-state="disconnected">` +
+            `<span class="live-widget-dot dot-disconnected" aria-hidden="true"></span>` +
+            `<span class="live-widget-body">` +
+              `<span class="live-widget-name">빨간색 · 연결 끊김</span>` +
+              `<span class="live-widget-desc">서버 응답이 없거나 네트워크 연결이 끊어짐</span>` +
+            `</span>` +
+          `</span>` +
+        `</span>` +
+        `<span class="live-widget-meta" id="liveWidgetMeta">상태 확인 중...</span>` +
+      `</span>`;
   }
-  if (manual) showToast("최신 코드로 지도를 새로고침했습니다.");
+  return badge;
+}
+
+function setLiveStatus(state, detail = "") {
+  const next = LIVE_STATUS_META[state] ? state : "error";
+  LIVE_STATE = next;
+  const badge = ensureLiveBadgeWidget();
+  if (!badge) return;
+  const meta = LIVE_STATUS_META[next];
+  badge.dataset.liveState = next;
+  badge.setAttribute("aria-label", `실시간 감시 상태: ${meta.label}`);
+
+  const cur = badge.querySelector("#liveWidgetCurrent");
+  if (cur) {
+    cur.textContent = meta.label;
+    cur.dataset.state = next;
+  }
+  badge.querySelectorAll(".live-widget-row").forEach((row) => {
+    row.classList.toggle("is-active", row.dataset.state === next);
+  });
+  const metaEl = badge.querySelector("#liveWidgetMeta");
+  if (metaEl) {
+    const timeStr = formatLiveTime();
+    metaEl.textContent = detail ? `${detail} · ${timeStr}` : `최근 확인 ${timeStr}`;
+  }
+}
+
+function initLiveStatus() {
+  ensureLiveBadgeWidget();
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    LIVE_FAIL_COUNT = LIVE_DISCONNECT_THRESHOLD;
+    setLiveStatus("disconnected", "네트워크 오프라인 상태");
+  } else {
+    setLiveStatus("connecting", "서버 연결 확인 중");
+  }
+  window.addEventListener("offline", () => {
+    LIVE_FAIL_COUNT = LIVE_DISCONNECT_THRESHOLD;
+    setLiveStatus("disconnected", "네트워크 오프라인 상태");
+  });
+  window.addEventListener("online", () => {
+    setLiveStatus("error", "네트워크 복구 · 재연결 확인 중");
+    pollChanges();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) pollChanges();
+  });
+}
+
+async function loadMap(manual = false) {
+  try {
+    const res = await fetch("/api/map", { cache: "no-store" });
+    if (!res.ok) {
+      setLiveStatus("error", `지도 응답 오류 (HTTP ${res.status})`);
+      if (manual) showToast(`새로고침 실패: HTTP ${res.status}`);
+      return;
+    }
+    const payload = await res.json();
+    if (!payload || payload.error || !Array.isArray(payload.files)) {
+      setLiveStatus("error", payload && payload.error ? String(payload.error) : "지도 응답 형식 오류");
+      if (manual) showToast("지도 데이터를 불러오지 못했습니다.");
+      return;
+    }
+    DATA = payload;
+    LIVE_FAIL_COUNT = 0;
+    setLiveStatus("connected", "정상 연결 · 2초마다 파일 변경 감시");
+    CODE_CACHE = {};
+    loadLocalState();
+    ensureCanvasPositions(visibleFiles());
+    ensureErdPositions(DATA.models || []);
+    populateApiSelect();
+    renderAll();
+    if (SELECTED_FILE && DATA.files.some(f => f.path === SELECTED_FILE)) renderDrawer();
+    if (ACTIVE_TRACE) {
+      const updated = DATA.endpoints.find(e => e.id === ACTIVE_TRACE.id);
+      if (updated) { ACTIVE_TRACE = updated; renderTraceDock(); }
+      else clearTrace();
+    }
+    if (manual) showToast("최신 코드로 지도를 새로고침했습니다.");
+  } catch (err) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      LIVE_FAIL_COUNT = LIVE_DISCONNECT_THRESHOLD;
+      setLiveStatus("disconnected", "네트워크 오프라인 상태");
+    } else if (err instanceof SyntaxError) {
+      setLiveStatus("error", "지도 응답 데이터 파싱 오류");
+    } else {
+      LIVE_FAIL_COUNT++;
+      if (LIVE_FAIL_COUNT >= LIVE_DISCONNECT_THRESHOLD) {
+        setLiveStatus("disconnected", "서버와 연결이 끊어졌습니다");
+      } else {
+        setLiveStatus("error", `서버 연결 오류 · 재시도 중 (${LIVE_FAIL_COUNT}/${LIVE_DISCONNECT_THRESHOLD})`);
+      }
+    }
+    if (manual) showToast("서버에 연결할 수 없습니다.");
+  }
 }
 
 async function pollChanges() {
+  if (LIVE_POLL_IN_FLIGHT) return;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    LIVE_FAIL_COUNT = LIVE_DISCONNECT_THRESHOLD;
+    setLiveStatus("disconnected", "네트워크 오프라인 상태");
+    return;
+  }
+  LIVE_POLL_IN_FLIGHT = true;
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), LIVE_POLL_TIMEOUT_MS) : null;
   try {
-    const res = await fetch("/api/status");
+    const res = await fetch("/api/status", ctrl ? { cache: "no-store", signal: ctrl.signal } : { cache: "no-store" });
+    if (!res.ok) {
+      LIVE_FAIL_COUNT = 0;
+      setLiveStatus("error", `서버 응답 오류 (HTTP ${res.status})`);
+      return;
+    }
     const st = await res.json();
+    if (!st || typeof st.fingerprint !== "string") {
+      LIVE_FAIL_COUNT = 0;
+      setLiveStatus("error", st && st.error ? String(st.error) : "상태 응답 형식 오류");
+      return;
+    }
+    const wasDown = LIVE_STATE === "disconnected" || LIVE_STATE === "error";
+    LIVE_FAIL_COUNT = 0;
+    setLiveStatus("connected", "정상 연결 · 2초마다 파일 변경 감시");
     if (LAST_FP && st.fingerprint !== LAST_FP) {
       LAST_FP = st.fingerprint;
       await loadMap(false);
       showToast(" 파일 변경 감지! 지도가 자동 업데이트되었습니다.");
     } else if (!LAST_FP) {
       LAST_FP = st.fingerprint;
+      if (wasDown && !DATA) await loadMap(false);
     }
-  } catch {}
+  } catch (err) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      LIVE_FAIL_COUNT = LIVE_DISCONNECT_THRESHOLD;
+      setLiveStatus("disconnected", "네트워크 오프라인 상태");
+    } else if (err && err.name === "AbortError") {
+      LIVE_FAIL_COUNT++;
+      if (LIVE_FAIL_COUNT >= LIVE_DISCONNECT_THRESHOLD) {
+        setLiveStatus("disconnected", "서버 응답 시간 초과 · 연결 끊김");
+      } else {
+        setLiveStatus("error", `응답 시간 초과 · 재시도 중 (${LIVE_FAIL_COUNT}/${LIVE_DISCONNECT_THRESHOLD})`);
+      }
+    } else if (err instanceof SyntaxError) {
+      LIVE_FAIL_COUNT = 0;
+      setLiveStatus("error", "상태 응답 데이터 파싱 오류");
+    } else {
+      LIVE_FAIL_COUNT++;
+      if (LIVE_FAIL_COUNT >= LIVE_DISCONNECT_THRESHOLD) {
+        setLiveStatus("disconnected", "서버와 연결이 끊어졌습니다");
+      } else {
+        setLiveStatus("error", `서버 연결 오류 · 재시도 중 (${LIVE_FAIL_COUNT}/${LIVE_DISCONNECT_THRESHOLD})`);
+      }
+    }
+  } finally {
+    if (timer) clearTimeout(timer);
+    LIVE_POLL_IN_FLIGHT = false;
+  }
 }
 
 function populateApiSelect() {
@@ -243,6 +431,19 @@ function buildCardInner(f) {
   `;
 }
 
+function renderSubbarBadges() {
+  const snapWrap = document.getElementById("snapBadgeWrap");
+  if (!snapWrap) return;
+  const parts = [];
+  if (SNAPSHOT) {
+    parts.push(`<span class="snap-tag">${esc(SNAPSHOT.savedAt)} 기준 <a style="color:var(--muted);cursor:pointer;margin-left:4px;text-decoration:none;" onclick="clearSnapshot()" title="기준점 지우기">지우기</a></span>`);
+  }
+  if (GLOSSARY_HIGHLIGHT) {
+    parts.push(`<span class="gloss-filter-tag">원리 강조: <b>${esc(GLOSSARY_HIGHLIGHT.shortTitle)}</b> (${GLOSSARY_HIGHLIGHT.files.size}개 파일) <a style="color:var(--muted);cursor:pointer;margin-left:2px;text-decoration:none;" onclick="clearGlossaryHighlight()" title="원리 강조 해제">해제</a></span>`);
+  }
+  snapWrap.innerHTML = parts.join(" ");
+}
+
 function renderAll() {
   if (!DATA) return;
   const s = DATA.stats;
@@ -253,10 +454,7 @@ function renderAll() {
   if (changedCount) bits.push(`변경 ${changedCount}`);
   document.getElementById("subStats").innerHTML = `<span>${bits.join(" · ")}</span>`;
 
-  const snapWrap = document.getElementById("snapBadgeWrap");
-  snapWrap.innerHTML = SNAPSHOT
-    ? `<span class="snap-tag">${esc(SNAPSHOT.savedAt)} 기준 <a style="color:var(--muted);cursor:pointer;margin-left:4px;text-decoration:none;" onclick="clearSnapshot()" title="기준점 지우기">지우기</a></span>`
-    : "";
+  renderSubbarBadges();
 
   if (MODE === "lane") renderLaneMode();
   else if (MODE === "canvas") renderCanvasMode();
@@ -518,6 +716,9 @@ function renderSvgEdges(svg, boxes) {
     else if (hasSelection) {
       if (e.from === SELECTED_FILE || e.to === SELECTED_FILE) { cls += " active"; marker = "url(#arr-neon)"; }
       else cls += " dim";
+    } else if (GLOSSARY_HIGHLIGHT) {
+      if (GLOSSARY_HIGHLIGHT.files.has(e.from) || GLOSSARY_HIGHLIGHT.files.has(e.to)) { cls += " active"; marker = "url(#arr-neon)"; }
+      else cls += " dim";
     }
     pathsHtml += `<path class="${cls}" d="${makeCurvePath(a, b)}" marker-end="${marker}" />`;
   });
@@ -601,6 +802,11 @@ function applyHighlightState() {
       else if (neighbors.has(fp)) c.classList.add("connected");
       else c.classList.add("dim");
     });
+  } else if (GLOSSARY_HIGHLIGHT) {
+    cards.forEach(c => {
+      const fp = c.dataset.file;
+      c.classList.add(GLOSSARY_HIGHLIGHT.files.has(fp) ? "connected" : "dim");
+    });
   } else if (ONLY_CHANGED || q) {
     cards.forEach(c => {
       const fObj = DATA.files.find(f => f.path === c.dataset.file);
@@ -636,6 +842,7 @@ function closeDrawer() {
 function onBgClick(e) {
   if (e.target.closest(".node-card") || e.target.closest(".erd-card") || e.target.closest(".canvas-controls") || e.target.closest(".trace-dock")) return;
   if (SELECTED_FILE || SELECTED_ERD_MODEL) closeDrawer();
+  else if (GLOSSARY_HIGHLIGHT) clearGlossaryHighlight();
 }
 
 function setDrawerTab(tab, focusLine = 0) {
@@ -996,37 +1203,456 @@ async function renderPrincipleTab(filePath) {
   body.innerHTML = html;
 }
 
-/* ------------------ [NEW] ' 파이썬·백엔드 6대 원리 도감' 모달 ------------------ */
-async function openGlossary() {
-  document.getElementById("glossaryBg").classList.add("open");
-  const body = document.getElementById("glossaryBody");
-  body.innerHTML = `<div style="text-align:center;padding:30px;color:var(--muted);">내 프로젝트 코드에서 실제 예시를 수집하는 중...</div>`;
+/* ------------------ [NEW] ' 파이썬·백엔드 6대 원리 도감' 모달 (안 A: 요청 흐름 마스터-디테일) ------------------ */
+const GLOSSARY_PIPELINE = [
+  { id: "decorator", stage: "요청 도착", shortTitle: "데코레이터 (@router)", accent: "var(--accent)" },
+  { id: "type_hint", stage: "입구 검사", shortTitle: "타입 힌트 (: int)", accent: "var(--gold)" },
+  { id: "depends_yield", stage: "준비 · 정리", shortTitle: "Depends & yield", accent: "var(--green)" },
+  { id: "def_async", stage: "로직 실행", shortTitle: "def / async def", accent: "var(--orange)" },
+  { id: "class_inherit", stage: "설계도", shortTitle: "클래스 · 상속", accent: "var(--purple)" },
+  { id: "import_pkg", stage: "파일 연결", shortTitle: "파일 분리 · import", accent: "var(--accent)" },
+];
 
-  const res = await fetch("/api/glossary");
-  const list = await res.json();
+function formatGlossaryText(raw) {
+  let out = esc(raw ?? "");
+  out = out.replace(/`([^`]+)`/g, '<code class="gloss-inline-code">$1</code>');
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  return out;
+}
 
-  body.innerHTML = `<div class="gloss-grid">` + list.map(ch => `
-    <div class="gloss-card" style="--g-color:${esc(ch.color)};">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-        <strong style="font-size:14px;color:#fff;"><span style="color:${esc(ch.color)};margin-right:6px;">${esc(ch.num)}.</span>${esc(ch.title)}</strong>
-        <span class="concept-tag" style="color:${esc(ch.color)};border-color:${esc(ch.color)}66;background:${esc(ch.color)}1a;">${esc(ch.badge)}</span>
-      </div>
-      <div class="concept-sub"><b> 한 줄 비유:</b> ${esc(ch.analogy)}</div>
-      <div class="concept-sub"><b> 왜 쓰나요?:</b> ${esc(ch.why)}</div>
-      <div class="concept-how">
-        ${ch.points.map(pt => `<div>• ${esc(pt)}</div>`).join("")}
-      </div>
-      <div style="margin-top:8px;">
-        <div style="font-size:11px;font-weight:800;color:var(--cyan);margin-bottom:4px;"> 지금 내 프로젝트에서 실제로 쓰인 곳 (클릭하면 이동)</div>
-        ${ch.examples.length ? ch.examples.map(ex => `
-          <div class="gloss-ex mono" onclick="closeGlossary(); jumpCode('${esc(ex.file)}', ${ex.line});">
-            <div style="color:#69f0ae;font-size:10.5px;">${esc(ex.file)} : ${ex.line}번 줄</div>
-            <div style="color:#e2e8f0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ex.code)}</div>
+function getGlossaryMatchedFiles(ch) {
+  if (!ch) return [];
+  const src = Array.isArray(ch.matched_files) && ch.matched_files.length
+    ? ch.matched_files
+    : (ch.examples || []).map(e => e.file);
+  return Array.from(new Set(src.filter(Boolean)));
+}
+
+function orderedGlossaryChapters(list) {
+  const byId = new Map((list || []).map(ch => [ch.id, ch]));
+  const ordered = [];
+  GLOSSARY_PIPELINE.forEach((meta, idx) => {
+    const ch = byId.get(meta.id);
+    if (ch) ordered.push({ ...ch, _step: idx + 1, _stage: meta.stage, _shortTitle: meta.shortTitle, _accent: meta.accent });
+  });
+  (list || []).forEach(ch => {
+    if (!ordered.some(x => x.id === ch.id)) {
+      ordered.push({ ...ch, _step: ordered.length + 1, _stage: "핵심 원리", _shortTitle: ch.title, _accent: calmColor(ch.color) });
+    }
+  });
+  return ordered;
+}
+
+function buildGlossaryVisual(ch) {
+  const ex0 = (ch.examples && ch.examples[0]) || null;
+
+  if (ch.id === "decorator") {
+    const decCode = ex0 ? ex0.code : '@router.get("/books")';
+    const fileLbl = ex0 ? ex0.file : "app/routers/books.py";
+    const dm = decCode.match(/\.(get|post|put|patch|delete)\(\s*["']([^"']*)["']/i);
+    const reqPreview = dm ? `${dm[1].toUpperCase()} ${dm[2] || "/"}` : "GET /books";
+    return `
+      <div class="gloss-visual-box">
+        <div class="gloss-sec-label"><span>동작 흐름 · URL 주소와 파이썬 함수 연결</span><span>1단계: 요청 도착</span></div>
+        <div class="gv-flow">
+          <div class="gv-node">
+            <div class="gv-node-kicker">1. 브라우저 / 앱 요청</div>
+            <div class="gv-node-code mono">${esc(reqPreview)}</div>
+            <div class="gv-node-sub">HTTP 메서드와 URL 경로로 서버에 도착</div>
           </div>
-        `).join("") : `<div style="font-size:11px;color:var(--muted);">아직 이 프로젝트에 이 문법이 등장하지 않았습니다.</div>`}
+          <div class="gv-arrow" aria-hidden="true">→</div>
+          <div class="gv-node accent">
+            <div class="gv-node-kicker">2. 데코레이터 문패 (${esc(fileLbl)})</div>
+            <div class="gv-node-code mono" title="${esc(decCode)}">${esc(decCode)}</div>
+            <div class="gv-node-sub">주소를 보고 바로 아래 함수와 자동 연결</div>
+          </div>
+          <div class="gv-arrow" aria-hidden="true">→</div>
+          <div class="gv-node">
+            <div class="gv-node-kicker">3. 연결된 함수 실행</div>
+            <div class="gv-node-code mono">def handler(...):</div>
+            <div class="gv-node-sub">실제 로직을 실행하고 JSON 응답 반환</div>
+          </div>
+        </div>
+        <div class="gv-pill-row">
+          <span class="gv-mini-pill"><b>GET</b> 조회</span>
+          <span class="gv-mini-pill"><b>POST</b> 생성</span>
+          <span class="gv-mini-pill"><b>PUT / PATCH</b> 수정</span>
+          <span class="gv-mini-pill"><b>DELETE</b> 삭제</span>
+          <span class="gv-mini-pill"><b>response_model</b> 민감 필드 자동 제외</span>
+        </div>
+      </div>
+    `;
+  }
+
+  if (ch.id === "type_hint") {
+    return `
+      <div class="gloss-visual-box">
+        <div class="gloss-sec-label"><span>코드 한 줄 해부 · 각 구간에 마우스를 올려 보세요</span><span>2단계: 입구 검사</span></div>
+        <div class="gv-sig-bar mono">def get_book(<span class="gv-tok" data-gloss-tok="t1">book_id: int</span>, <span class="gv-tok tok-b" data-gloss-tok="t2">q: str | None = None</span>) <span class="gv-tok tok-c" data-gloss-tok="t3">-&gt; BookOut</span>:</div>
+        <div class="gv-anno-grid">
+          <div class="gv-anno-card" data-gloss-tok="t1">
+            <div class="gv-anno-title mono">book_id: int</div>
+            <div class="gv-anno-desc">URL의 문자열 <code class="gloss-inline-code">'5'</code>를 숫자 <code class="gloss-inline-code">5</code>로 자동 변환하고, 숫자가 아니면 422 오류로 입구 차단</div>
+          </div>
+          <div class="gv-anno-card tok-b" data-gloss-tok="t2">
+            <div class="gv-anno-title mono">str | None = None</div>
+            <div class="gv-anno-desc">값이 안 들어와도 에러 없이 통과하는 선택 항목 (기본값 <code class="gloss-inline-code">None</code>)</div>
+          </div>
+          <div class="gv-anno-card tok-c" data-gloss-tok="t3">
+            <div class="gv-anno-title mono">-&gt; BookOut</div>
+            <div class="gv-anno-desc">함수가 돌려줄 응답 모양 약속 · <code class="gloss-inline-code">/docs</code> Swagger 문서 자동 생성</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (ch.id === "depends_yield") {
+    return `
+      <div class="gloss-visual-box">
+        <div class="gloss-sec-label"><span>실행 수명주기 · 준비부터 정리까지 자동화</span><span>3단계: 준비 · 정리</span></div>
+        <div class="gv-lifecycle">
+          <div class="gv-phase">
+            <div class="gv-phase-num">① 요청 전 준비</div>
+            <div class="gv-phase-title mono">Depends(get_db)</div>
+            <div class="gv-phase-desc">본 함수보다 먼저 실행되어 DB 세션·로그인 검사 수행</div>
+          </div>
+          <div class="gv-phase is-key">
+            <div class="gv-phase-num">② 잠깐 대여</div>
+            <div class="gv-phase-title mono">yield db</div>
+            <div class="gv-phase-desc">열린 세션을 API 함수에 빌려주고 여기서 일시 정지</div>
+          </div>
+          <div class="gv-phase">
+            <div class="gv-phase-num">③ API 본문 실행</div>
+            <div class="gv-phase-title mono">db.query(...)</div>
+            <div class="gv-phase-desc">빌려온 세션으로 데이터 조회·저장 후 응답 생성</div>
+          </div>
+          <div class="gv-phase is-key">
+            <div class="gv-phase-num">④ 자동 반납</div>
+            <div class="gv-phase-title mono">finally: db.close()</div>
+            <div class="gv-phase-desc">응답이 끝나면 남은 뒷정리 코드를 자동으로 실행</div>
+          </div>
+        </div>
+        <div class="gv-safety-bar"><b>왜 안전한가요?</b> API 처리 도중 예외(에러)가 발생해도 ④번 <code class="gloss-inline-code">finally</code> 정리가 반드시 실행되어 DB 연결 누수를 막습니다.</div>
+      </div>
+    `;
+  }
+
+  if (ch.id === "def_async") {
+    return `
+      <div class="gloss-visual-box">
+        <div class="gloss-sec-label"><span>처리 방식 비교 · 대기 시간이 생길 때의 차이</span><span>4단계: 로직 실행</span></div>
+        <div class="gv-compare">
+          <div class="gv-track-card">
+            <div class="gv-track-head"><strong>일반 <code class="gloss-inline-code">def</code> (동기)</strong><span>한 번에 한 손님씩</span></div>
+            <div class="gv-lane-row">
+              <span class="gv-lane-lbl">요청 A</span>
+              <div class="gv-bar-wrap">
+                <div class="gv-bar work" style="flex:2;">접수</div>
+                <div class="gv-bar wait" style="flex:4;">DB 대기 (멈춤)</div>
+                <div class="gv-bar work" style="flex:2;">응답</div>
+              </div>
+            </div>
+            <div class="gv-lane-row">
+              <span class="gv-lane-lbl">요청 B</span>
+              <div class="gv-bar-wrap">
+                <div class="gv-bar idle" style="flex:6;"></div>
+                <div class="gv-bar work-b" style="flex:2;">시작</div>
+              </div>
+            </div>
+          </div>
+          <div class="gv-track-card is-async">
+            <div class="gv-track-head"><strong><code class="gloss-inline-code">async def</code> + <code class="gloss-inline-code">await</code></strong><span>진동벨 동시 처리</span></div>
+            <div class="gv-lane-row">
+              <span class="gv-lane-lbl">요청 A</span>
+              <div class="gv-bar-wrap">
+                <div class="gv-bar work" style="flex:2;">접수</div>
+                <div class="gv-bar wait" style="flex:4;">await 대기</div>
+                <div class="gv-bar work" style="flex:2;">응답</div>
+              </div>
+            </div>
+            <div class="gv-lane-row">
+              <span class="gv-lane-lbl">요청 B</span>
+              <div class="gv-bar-wrap">
+                <div class="gv-bar idle" style="flex:2;"></div>
+                <div class="gv-bar work-b" style="flex:4;">대기 틈에 처리·응답</div>
+                <div class="gv-bar idle" style="flex:2;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="gv-safety-bar"><b>핵심 규칙:</b> <code class="gloss-inline-code">def</code> 아래 들여쓰기 4칸이 본문이며, <code class="gloss-inline-code">async def</code> 안에서는 오래 기다리는 작업 앞에 <code class="gloss-inline-code">await</code>를 붙입니다.</div>
+      </div>
+    `;
+  }
+
+  if (ch.id === "class_inherit") {
+    return `
+      <div class="gloss-visual-box">
+        <div class="gloss-sec-label"><span>상속 구조 · 백엔드에서 클래스가 쓰이는 2가지 역할</span><span>5단계: 설계도</span></div>
+        <div class="gv-tree-grid">
+          <div class="gv-tree-col">
+            <div class="gv-node-kicker">① DB 테이블 설계도 (ORM)</div>
+            <div class="gv-tree-box mono" style="font-size:11.5px;color:var(--muted);">부모: SQLAlchemy <strong style="color:var(--text);">Base</strong></div>
+            <div class="gv-tree-down">↓ 기능 물려받기 (상속)</div>
+            <div class="gv-tree-box child mono" style="font-size:12px;">class Book(Base):</div>
+            <div class="gv-node-sub"><code class="gloss-inline-code">__tablename__</code>, <code class="gloss-inline-code">Column</code>으로 실제 DB 표와 파이썬 객체를 1:1 매핑</div>
+          </div>
+          <div class="gv-tree-col">
+            <div class="gv-node-kicker">② JSON 입출력 검사표 (Schema)</div>
+            <div class="gv-tree-box mono" style="font-size:11.5px;color:var(--muted);">부모: Pydantic <strong style="color:var(--text);">BaseModel</strong></div>
+            <div class="gv-tree-down">↓ 기능 물려받기 (상속)</div>
+            <div class="gv-tree-box child mono" style="font-size:12px;">class BookCreate(BaseModel):</div>
+            <div class="gv-node-sub">들어오는 요청 JSON의 필수값·타입을 자동 검사하고 응답 JSON으로 직렬화</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  // import_pkg (default)
+  const impMatch = ex0 && ex0.code.match(/^from\s+([\w.]+)\s+import\s+(.+)$/);
+  const fromMod = impMatch ? impMatch[1] : "app.models";
+  const symName = impMatch ? impMatch[2].split(",")[0].trim() : "Book";
+  const targetFile = ex0 ? ex0.file : "app/routers/books.py";
+  return `
+    <div class="gloss-visual-box">
+      <div class="gloss-sec-label"><span>모듈 연결 · 메인 지도의 화살표가 바로 이 import입니다</span><span>6단계: 파일 연결</span></div>
+      <div class="gv-import-pair">
+        <div class="gv-file-card">
+          <div class="gv-node-kicker">정의된 모듈 (제공)</div>
+          <div class="gv-node-code mono">${esc(fromMod)}</div>
+          <div class="gv-node-sub">역할별로 나뉜 파일 중 필요한 부품 보관</div>
+        </div>
+        <div class="gv-import-link">
+          <span class="gv-import-badge mono">import ${esc(symName)}</span>
+          <span class="gv-arrow" aria-hidden="true">───▶</span>
+        </div>
+        <div class="gv-file-card target">
+          <div class="gv-node-kicker">가져다 쓰는 파일 (사용)</div>
+          <div class="gv-node-code mono">${esc(targetFile)}</div>
+          <div class="gv-node-sub">필요한 클래스·함수만 꺼내 조립해 사용</div>
+        </div>
+      </div>
+      <div class="gv-pill-row">
+        <span class="gv-mini-pill"><b>ImportError 점검 ①</b> 이름 오타</span>
+        <span class="gv-mini-pill"><b>②</b> 파일 위치 불일치</span>
+        <span class="gv-mini-pill"><b>③</b> 순환 참조</span>
+        <span class="gv-mini-pill"><b>__init__.py</b> 패키지 표지판</span>
       </div>
     </div>
-  `).join("") + `</div>`;
+  `;
+}
+
+function bindGlossaryEvents(body) {
+  if (GLOSSARY_EVENTS_BOUND || !body) return;
+  GLOSSARY_EVENTS_BOUND = true;
+
+  body.addEventListener("click", (e) => {
+    const stepBtn = e.target.closest("[data-gloss-step]");
+    if (stepBtn) {
+      selectGlossaryChapter(stepBtn.dataset.glossStep);
+      return;
+    }
+    const mapBtn = e.target.closest("[data-gloss-map]");
+    if (mapBtn) {
+      highlightGlossaryOnMap(mapBtn.dataset.glossMap);
+      return;
+    }
+    const jumpBtn = e.target.closest("[data-gloss-jump]");
+    if (jumpBtn) {
+      const fp = jumpBtn.dataset.glossJump;
+      const ln = Number(jumpBtn.dataset.glossLine) || 1;
+      closeGlossary();
+      jumpCode(fp, ln);
+    }
+  });
+
+  const setTokHighlight = (tokId) => {
+    body.querySelectorAll("[data-gloss-tok]").forEach(el => {
+      el.classList.toggle("is-hl", Boolean(tokId) && el.dataset.glossTok === tokId);
+    });
+  };
+  body.addEventListener("mouseover", (e) => {
+    const tok = e.target.closest("[data-gloss-tok]");
+    if (tok) setTokHighlight(tok.dataset.glossTok);
+  });
+  body.addEventListener("mouseout", (e) => {
+    const tok = e.target.closest("[data-gloss-tok]");
+    if (tok && !tok.contains(e.relatedTarget)) setTokHighlight("");
+  });
+}
+
+function selectGlossaryChapter(id) {
+  if (!GLOSSARY_DATA.some(ch => ch.id === id)) return;
+  GLOSSARY_ACTIVE_ID = id;
+  renderGlossaryModal();
+}
+
+function stepGlossaryChapter(delta) {
+  if (!GLOSSARY_DATA.length) return;
+  const idx = GLOSSARY_DATA.findIndex(ch => ch.id === GLOSSARY_ACTIVE_ID);
+  const nextIdx = Math.max(0, Math.min(GLOSSARY_DATA.length - 1, (idx === -1 ? 0 : idx) + delta));
+  GLOSSARY_ACTIVE_ID = GLOSSARY_DATA[nextIdx].id;
+  renderGlossaryModal();
+}
+
+function highlightGlossaryOnMap(chId) {
+  const ch = GLOSSARY_DATA.find(x => x.id === chId);
+  if (!ch) return;
+  const files = getGlossaryMatchedFiles(ch);
+  if (!files.length) {
+    showToast("이 프로젝트에서 해당 원리가 감지된 파일이 없습니다.");
+    return;
+  }
+  closeGlossary();
+  if (MODE === "erd") setMode("lane");
+  if (ACTIVE_TRACE) clearTrace();
+  if (SELECTED_FILE || SELECTED_ERD_MODEL) closeDrawer();
+  GLOSSARY_HIGHLIGHT = { id: ch.id, shortTitle: ch._shortTitle || ch.title, files: new Set(files) };
+  renderSubbarBadges();
+  applyHighlightState();
+  showToast(`지도에서 '${GLOSSARY_HIGHLIGHT.shortTitle}' 사용 파일 ${files.length}개를 강조했습니다. (ESC로 해제)`);
+}
+
+function clearGlossaryHighlight() {
+  if (!GLOSSARY_HIGHLIGHT) return;
+  GLOSSARY_HIGHLIGHT = null;
+  renderSubbarBadges();
+  applyHighlightState();
+}
+
+function renderGlossaryModal() {
+  const body = document.getElementById("glossaryBody");
+  if (!body || !GLOSSARY_DATA.length) return;
+  const activeIdx = Math.max(0, GLOSSARY_DATA.findIndex(ch => ch.id === GLOSSARY_ACTIVE_ID));
+  const ch = GLOSSARY_DATA[activeIdx];
+  GLOSSARY_ACTIVE_ID = ch.id;
+  const matchedFiles = getGlossaryMatchedFiles(ch);
+  const examples = ch.examples || [];
+  const prevCh = activeIdx > 0 ? GLOSSARY_DATA[activeIdx - 1] : null;
+  const nextCh = activeIdx < GLOSSARY_DATA.length - 1 ? GLOSSARY_DATA[activeIdx + 1] : null;
+
+  body.innerHTML = `
+    <div class="gloss-shell">
+      <nav class="gloss-nav" aria-label="API 요청 흐름 6단계">
+        <div class="gloss-nav-label">
+          <span>API 요청 흐름 6단계</span>
+          <span>${activeIdx + 1} / ${GLOSSARY_DATA.length}</span>
+        </div>
+        ${GLOSSARY_DATA.map((item) => {
+          const cnt = getGlossaryMatchedFiles(item).length;
+          const isActive = item.id === ch.id;
+          return `
+            <button type="button" class="gloss-step-btn ${isActive ? "active" : ""}" data-gloss-step="${esc(item.id)}" style="--g-accent:${item._accent};" aria-current="${isActive ? "step" : "false"}">
+              <span class="gloss-step-num">${item._step}</span>
+              <span class="gloss-step-info">
+                <span class="gloss-step-stage">
+                  <span class="gloss-step-stage-txt">${esc(item._stage)}</span>
+                  <span class="gloss-step-count ${cnt ? "has-match" : ""}">${cnt ? `${cnt}개 파일` : "미사용"}</span>
+                </span>
+                <span class="gloss-step-name">${esc(item._shortTitle)}</span>
+              </span>
+            </button>
+          `;
+        }).join("")}
+      </nav>
+
+      <section class="gloss-detail" style="--g-accent:${ch._accent};">
+        <div class="gloss-detail-scroll">
+          <div class="gloss-hero">
+            <div class="gloss-hero-top">
+              <div class="gloss-hero-chips">
+                <span class="gloss-stage-pill">STEP ${ch._step} · ${esc(ch._stage)}</span>
+                <span class="gloss-meta-pill">${esc(ch.badge)}</span>
+                <span class="gloss-meta-pill">내 프로젝트 ${matchedFiles.length}개 파일</span>
+              </div>
+              <button type="button" class="btn btn-primary" data-gloss-map="${esc(ch.id)}" ${matchedFiles.length ? "" : "disabled"} style="padding:5px 10px;font-size:12px;">
+                지도에서 ${matchedFiles.length}개 파일 강조
+              </button>
+            </div>
+            <h3 class="gloss-title">${esc(ch.title)}</h3>
+            <div class="gloss-analogy">${formatGlossaryText(ch.analogy)}</div>
+          </div>
+
+          ${buildGlossaryVisual(ch)}
+
+          <details class="gloss-more">
+            <summary>
+              <span>왜 쓰나요? · 핵심 정리 펼쳐보기</span>
+              <span style="font-size:11px;font-weight:400;">클릭</span>
+            </summary>
+            <div class="gloss-more-body">
+              <div>${formatGlossaryText(ch.why)}</div>
+              <ul class="gloss-more-list">
+                ${(ch.points || []).map(pt => `<li>${formatGlossaryText(pt)}</li>`).join("")}
+              </ul>
+            </div>
+          </details>
+
+          <div class="gloss-ex-section">
+            <div class="gloss-sec-label">
+              <span>내 프로젝트에서 실제로 쓰인 코드 (클릭하면 코드 서랍으로 이동)</span>
+              <span>${examples.length ? `${examples.length}건 표시` : "감지 없음"}</span>
+            </div>
+            ${examples.length ? `
+              <div class="gloss-ex-list">
+                ${examples.map(ex => `
+                  <button type="button" class="gloss-ex-row" data-gloss-jump="${esc(ex.file)}" data-gloss-line="${Number(ex.line) || 1}">
+                    <span class="gloss-ex-main">
+                      <span class="gloss-ex-loc mono">
+                        <span>${esc(ex.file)}</span>
+                        <span class="gloss-ex-line-pill">L${Number(ex.line) || 1}</span>
+                      </span>
+                      <span class="gloss-ex-code mono">${esc(ex.code)}</span>
+                    </span>
+                    <span class="gloss-ex-go">코드 보기 →</span>
+                  </button>
+                `).join("")}
+              </div>
+            ` : `<div class="gv-safety-bar">아직 이 프로젝트에서 이 문법이 감지되지 않았습니다.</div>`}
+          </div>
+        </div>
+
+        <div class="gloss-detail-foot">
+          <div class="gloss-foot-nav">
+            <button type="button" class="btn btn-ghost" ${prevCh ? `data-gloss-step="${esc(prevCh.id)}"` : "disabled"} style="font-size:12px;">
+              ← ${prevCh ? esc(prevCh._stage) : "이전"}
+            </button>
+            <button type="button" class="btn btn-ghost" ${nextCh ? `data-gloss-step="${esc(nextCh.id)}"` : "disabled"} style="font-size:12px;">
+              ${nextCh ? esc(nextCh._stage) : "다음"} →
+            </button>
+          </div>
+          <span style="font-size:11px;color:var(--muted);">방향키(↑↓)로 단계 이동 · ESC 닫기</span>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+async function openGlossary(initialId = "") {
+  const bg = document.getElementById("glossaryBg");
+  bg.classList.add("open");
+  const modalEl = bg.querySelector(".modal");
+  if (modalEl) modalEl.classList.add("gloss-modal");
+  const body = document.getElementById("glossaryBody");
+  body.classList.add("gloss-modal-body");
+  bindGlossaryEvents(body);
+  body.innerHTML = `<div style="text-align:center;padding:48px 20px;color:var(--muted);">내 프로젝트 코드에서 실제 예시를 수집하는 중...</div>`;
+
+  try {
+    const res = await fetch("/api/glossary");
+    const list = await res.json();
+    GLOSSARY_DATA = orderedGlossaryChapters(list);
+    if (initialId && GLOSSARY_DATA.some(c => c.id === initialId)) {
+      GLOSSARY_ACTIVE_ID = initialId;
+    } else if (!GLOSSARY_DATA.some(c => c.id === GLOSSARY_ACTIVE_ID) && GLOSSARY_DATA.length) {
+      GLOSSARY_ACTIVE_ID = GLOSSARY_DATA[0].id;
+    }
+    renderGlossaryModal();
+  } catch {
+    body.innerHTML = `<div style="text-align:center;padding:48px 20px;color:var(--red);">원리 도감 데이터를 불러오지 못했습니다.</div>`;
+  }
 }
 
 function closeGlossary() {
@@ -1154,12 +1780,24 @@ window.addEventListener("resize", () => {
 });
 
 document.addEventListener("keydown", (e) => {
+  const glossOpen = document.getElementById("glossaryBg").classList.contains("open");
+  if (glossOpen && (e.key === "ArrowUp" || e.key === "ArrowLeft")) {
+    e.preventDefault();
+    stepGlossaryChapter(-1);
+    return;
+  }
+  if (glossOpen && (e.key === "ArrowDown" || e.key === "ArrowRight")) {
+    e.preventDefault();
+    stepGlossaryChapter(1);
+    return;
+  }
   if (e.key === "Escape") {
     const more = document.getElementById("moreWrap");
     if (more && more.classList.contains("open")) { closeMoreMenu(); return; }
-    if (document.getElementById("glossaryBg").classList.contains("open")) closeGlossary();
+    if (glossOpen) closeGlossary();
     else if (ACTIVE_TRACE) clearTrace();
     else if (SELECTED_FILE || SELECTED_ERD_MODEL) closeDrawer();
+    else if (GLOSSARY_HIGHLIGHT) clearGlossaryHighlight();
   }
 });
 document.addEventListener("click", (e) => {
@@ -1169,5 +1807,6 @@ document.addEventListener("click", (e) => {
 
 initShowHints();
 initDrawerResize();
+initLiveStatus();
 loadMap(false);
 setInterval(pollChanges, 2000);

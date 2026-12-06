@@ -60,6 +60,7 @@ let DEEP_TAB = "auth";
 let DEEP_CACHE = {};
 let AUTH_FILTER = "ALL";
 let CONTRACT_QUERY = "";
+let CONTRACT_CATEGORY = "ALL";
 
 function openDeepAnalysis(tab = "auth") {
   document.getElementById("deepBg").classList.add("open");
@@ -89,6 +90,12 @@ async function loadDeepTab(tab, force = false) {
 
 function setAuthFilter(f) { AUTH_FILTER = f; renderDeepTab(); }
 function onContractFilter(v) { CONTRACT_QUERY = v.toLowerCase(); renderDeepTab(); }
+function contractCategory(c) {
+  if (c.tags && c.tags.length) return c.tags[0];
+  const match = String(c.full_path || "").match(/^\/([^/]+)/);
+  return match ? `/${match[1]}` : "기타";
+}
+function setContractCategory(category) { CONTRACT_CATEGORY = category; renderDeepTab(); }
 
 function renderDeepTab() {
   const body = document.getElementById("deepBody");
@@ -166,7 +173,16 @@ function renderDeepTab() {
   /* --- 탭 2: ② 미들웨어·전역 예외 + ③ API 계약서 --- */
   if (DEEP_TAB === "contract") {
     const p = d.pipeline;
-    const contracts = d.contracts.filter(c => !CONTRACT_QUERY || `${c.method} ${c.full_path} ${c.func_name} ${c.summary}`.toLowerCase().includes(CONTRACT_QUERY));
+    const categoryCounts = d.contracts.reduce((counts, c) => {
+      const category = contractCategory(c);
+      counts[category] = (counts[category] || 0) + 1;
+      return counts;
+    }, {});
+    const categories = Object.entries(categoryCounts).sort((a, b) => a[0].localeCompare(b[0], "ko"));
+    const contracts = d.contracts.filter(c =>
+      (CONTRACT_CATEGORY === "ALL" || contractCategory(c) === CONTRACT_CATEGORY) &&
+      (!CONTRACT_QUERY || `${c.method} ${c.full_path} ${c.func_name} ${c.summary}`.toLowerCase().includes(CONTRACT_QUERY))
+    );
 
     body.innerHTML = `
       <div class="sec-title"><span> 전체 HTTP 요청/응답 파이프라인 관문</span><span>미들웨어 ${p.middlewares.length} · 전역 예외처리기 ${p.exception_handlers.length} · 정적 마운트 ${p.static_mounts.length}</span></div>
@@ -188,7 +204,13 @@ function renderDeepTab() {
 
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:10px 0;">
         <strong style="font-size:13.5px;color:#fff;"> API 계약서 목록 (${contracts.length}/${d.contracts.length})</strong>
-        <input class="sb-input" style="max-width:260px;" placeholder="경로·메서드·함수명 검색..." value="${esc(CONTRACT_QUERY)}" oninput="onContractFilter(this.value)" />
+        <div class="contract-toolbar">
+          <select class="api-select" aria-label="API 종류 선택" id="contractCategory" onchange="setContractCategory(this.value)">
+            <option value="ALL" ${CONTRACT_CATEGORY === "ALL" ? "selected" : ""}>전체 (${d.contracts.length})</option>
+            ${categories.map(([category, count]) => `<option value="${esc(category)}" ${CONTRACT_CATEGORY === category ? "selected" : ""}>${esc(category)} (${count})</option>`).join("")}
+          </select>
+          <input class="sb-input" style="max-width:260px;" placeholder="경로·메서드·함수명 검색..." value="${esc(CONTRACT_QUERY)}" oninput="onContractFilter(this.value)" />
+        </div>
       </div>
 
       ${contracts.map(c => {
