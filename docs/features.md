@@ -1,279 +1,113 @@
-# 🧰 기능 상세 (Features)
+# 기능 상세와 API 목록
 
-> 📌 이 문서는 **초안**입니다. 기능 번호(#)는 [FEATURES.md](../FEATURES.md)와 같습니다. FEATURES.md에는 기능별 모듈·함수·상태(✅🔧⚠️)가 더 자세히 있습니다.
-> 화면은 모두 **샘플 백엔드(`samples/mini-library`)** 를 분석한 모습입니다. 화면의 글자는 한국어입니다.
+[README](../README.md) · [구조와 데이터 흐름](architecture.md) · [학습 기록](learning-log.md)
 
-[← README로 돌아가기](../README.md) · [구조 설명](architecture.md) · [학습 기록](learning-log.md)
+## 분석 기능
 
-## 📑 목차
+- **지도·ERD·함수 해부실**은 프로젝트의 파일, API, 모델, 호출 흐름을 보여 줍니다.
+- **테스트 지도**는 테스트와 API 호출의 관계를 추정합니다. 클래스 메서드·픽스처 등 정적 추적에는 한계가 있습니다.
+- **환경변수 흐름**은 `.env`, Dockerfile, Compose, workflow와 Python 설정을 연결합니다. YAML은 부분집합 파싱입니다.
+- **로그 수준별·로깅 설정**은 로그 이벤트와 코드의 설정 패턴을 보여 줍니다. 런타임 동작의 완전한 계측은 아닙니다.
+- **인증·인가, 계약, DB, 외부 호출, Alembic** 분석은 각 화면에서 프로젝트 코드를 읽어 요약합니다.
+- **진단·조치 결과표**는 JSON·CSV·Markdown으로 내보냅니다. CSV에는 UTF-8 BOM이 있고 수식 주입 방어가 적용됩니다.
 
-1. [🖥️ 화면 구성 한눈에 보기](#f0)
-2. [🧱 기본 화면 — 지도](#f1)
-3. [📁 파일·코드 이해](#f2)
-4. [🛡️ 심층 분석](#f3)
-5. [⚡ 실전 도구](#f4)
-6. [🖥️ 공통·기반](#f5)
-7. [💡 처음 쓰는 분께 추천하는 순서](#f6)
+> ⚠️ `samples/vuln-demo`는 의도적으로 취약한 학습 예제입니다. **실제 배포 금지**, 외부 공개 금지. 로컬에서만 사용하고, 취약 경로를 실제 서버에 요청하지 마세요. [규칙과 함수 대응표](../samples/vuln-demo/README.md)를 확인하세요.
 
-<a id="f0"></a>
+## API 목록
 
-## 🖥️ 화면 구성 한눈에 보기
+OpenAPI에서 가져온 모든 API operation입니다. 모든 응답은 JSON 객체입니다. 텍스트 형식 다운로드는 `/api/diagnosis_report`의 `format` 값으로 선택합니다.
 
-```mermaid
-flowchart TB
-    subgraph TOP["🔝 상단 도구 모음"]
-        direction LR
-        T1["트리"] --- T2["레인 지도 / 자유 캔버스 / DB ERD"] --- T3["API 경로 추적"] --- T4["함수 해부실"] --- T5["더 보기<br/>(API 심층 · 진단 · API 테스트 · DB 이력 · 에러 · 원리 도감 · 기준점 · 변경만)"] --- T6["검색"]
-    end
-    subgraph MID["🗺️ 가운데: 지도"]
-        direction LR
-        L1["1. 서버 진입·설정"] --> L2["2. API 입구"] --> L3["3. 스키마"] --> L4["4. 핵심 로직"] --> L5["5. DB"]
-    end
-    SIDE["📁 왼쪽: 파일 트리"] --- MID
-    MID --- DRW["🧩 오른쪽: 파일 상세 패널<br/>(카드를 누르면 열림)"]
-    MID --- DOCK["⚡ 아래: API 경로 추적 바"]
-    TOP --> MID
-```
-
----
-
-<a id="f1"></a>
-
-## 🧱 기본 화면 — 지도
-
-![레인 지도(트리 열림)](assets/shot-lanes-tree.png)
-
-### #1 🧱 레인 지도
-**하는 일:** 파일을 5개 레인(① 서버 진입·설정 ② API 입구(라우터) ③ 입출력 검사표(스키마) ④ 핵심 로직·보조 ⑤ DB 테이블·연결)으로 나누고 import·호출 연결선을 그립니다.
-**사용법**
-1. 상단의 **레인 지도**가 기본 화면입니다.
-2. 카드를 누르면 오른쪽에 **파일 상세 패널**이 열립니다(#9). 패널 왼쪽 가장자리를 끌어서 너비를 늘릴 수 있습니다(360px부터 화면의 60%, 최대 900px). 더블클릭하면 기본 너비로 돌아갑니다.
-3. `빈 __init__ 숨김` 체크로 내용 없는 `__init__.py` 카드를 숨기거나 보입니다.
-
-![레인 지도 데모](assets/demo-1-lanes-map.gif)
-
-### #2 🌌 자유 캔버스
-**하는 일:** 카드를 마음대로 끌어 배치합니다. 위치는 **브라우저(localStorage)** 에 저장됩니다.
-**사용법:** 상단 **자유 캔버스** → 카드를 드래그 → `＋ 확대` `－ 축소` `화면 맞춤` `자동 정렬` 버튼으로 시점 조절.
-
-![자유 캔버스](assets/shot-canvas.png)
-
-### #3 🗄️ DB ERD
-**하는 일:** 모델의 테이블·컬럼·PK/FK·관계선을 보여 줍니다.
-**사용법:** 상단 **DB ERD** → 확대/축소/자동 정렬은 캔버스와 같습니다.
-
-![DB ERD](assets/shot-erd.png)
-
-### #4 🟢 실시간 감지
-**하는 일:** 파일 지문(경로·수정시각·크기)을 **2초마다** 비교해서, 코드가 바뀌면 지도를 다시 불러옵니다. 상단의 `● 실시간` 배지가 이 기능입니다. (`GET /api/status`)
-
-### #5 📸 기준점 / 🔥 변경만
-**하는 일:** 수업 전 코드 상태를 기준점으로 저장하고, 그 뒤 **추가·수정된 파일만** 강조합니다.
-**사용법:** 상단 **더 보기 → 기준점**(저장) → 코드 수정 → **더 보기 → 변경만**(강조 켜기/끄기).
-
-### #6 🔍 파일·API·모델 검색
-**사용법:** 상단 검색창에 이름을 입력하면 카드가 걸러집니다.
-
-### #7 ⚡ API 경로 추적
-**하는 일:** 엔드포인트 1개를 고르면 `main → 라우터 → 스키마 → 로직 → 모델` 순서로 경로가 애니메이션으로 켜집니다.
-**사용법**
-1. 상단 **API 경로 추적** 드롭다운에서 API 선택(예: `[POST] /books`).
-2. 아래 추적 바의 단계 카드를 누르면 그 파일이 오른쪽 패널에 열립니다.
-3. **▶ 다시 재생** / **✕ 종료**.
-
-![API 경로 추적](assets/shot-trace.png)
-
----
-
-<a id="f2"></a>
-
-## 📁 파일·코드 이해
-
-### #8 📁 파일 트리
-**하는 일:** 프로젝트 폴더 트리와 텍스트 파일 미리보기(`.env` 값은 마스킹).
-**사용법:** 상단 **트리** 버튼 또는 `Ctrl+B`(macOS는 `Cmd+B`) → 파일명 필터, `＋`/`－`로 모두 펼치기/접기 → 파일 클릭. (`GET /api/tree`, `GET /api/textfile`)
-
-### #9 📄 파일 상세 패널
-**하는 일:** 파이썬 파일을 **기능·연결 / 코드·주석 / 원리·의도** 3개 탭으로 보여 줍니다.
-**사용법:** 지도의 카드나 트리의 `.py` 파일을 클릭.
-
-![파일 상세 — 코드·주석](assets/shot-file-drawer.png)
-![파일 상세 — 원리·의도](assets/shot-file-principle.png)
-
-### #10 💬 줄별 한글 힌트
-**하는 일:** 코드 줄마다 초보자용 설명을 붙입니다.
-**사용법:** 파일 상세 패널의 **코드·주석** 탭에서 **초보자 주석**을 켭니다. 처음 열면 **꺼져 있고**, 켜면 그 선택이 기억됩니다. (`GET /api/file`)
-
-### #11 📖 원리 도감
-**하는 일:** 타입 힌트·`async`·데코레이터·상속 등 6대 원리를 **내 프로젝트의 실제 코드 예시**와 연결해 설명합니다.
-**사용법:** 상단 **더 보기 → 원리 도감** (`Esc`로 닫기).
-
-![원리 도감](assets/shot-glossary.png)
-
-### #12 🔬 함수 해부실
-**하는 일:** 함수 1개를 5개 탭으로 분해합니다.
-
-| 탭 | 보여 주는 것 |
-|---|---|
-| ① 순서도 | 함수 안의 흐름을 세로 타임라인으로 (왼쪽 점과 줄 번호) |
-| ② 변수 변신 시뮬레이터 | 줄을 따라가며 변수 값이 어떻게 변하는지 |
-| ③ 복잡한 한 줄 해부 | 길고 복잡한 한 줄을 조각내서 설명 |
-| ④ ORM ➔ SQL 번역 | `db.query(...)` 같은 코드가 만드는 SQL |
-| ⑤ 호출 릴레이 뷰 | 이 함수가 부르는 다른 함수 |
-
-**사용법:** 상단의 주요 버튼 **함수 해부실** → 위쪽 드롭다운에서 함수 선택 (`Esc`로 닫기, **원본 코드로**로 해당 줄 이동). (`GET /api/xray_list`, `GET /api/xray`)
-
-![함수 해부실 — 순서도](assets/shot-xray-flow.png)
-![함수 해부실 — ORM→SQL](assets/shot-xray-sql.png)
-
-### #13 🎯 추적 집중 모드
-**하는 일:** 한 API가 **실제로 쓰는** 함수·스키마·모델·변수만 단계별 카드(바통 터치)로 보여 줍니다.
-**사용법:** #7처럼 API를 고른 뒤, 추적 바의 단계 카드를 누르면 오른쪽 패널에 `⚡ 추적 집중` 표시와 함께 해당 단계 내용만 나옵니다. (`GET /api/trace_detail`)
-
----
-
-<a id="f3"></a>
-
-## 🛡️ 심층 분석
-
-### #14 🛡️ 보안·설계·N+1 진단 ⭐
-**하는 일:** 시크릿 하드코딩, 약한 기본값, SQL 문자열 결합, `eval`/`pickle`/`shell=True`, CORS, `response_model` 누락, 페이지네이션, N+1, 세션 누수를 찾아 **점수·등급**으로 보여 줍니다. 각 항목에 코드 조각, ⚠️ 위험/원인, ✅ 해결 방법이 붙습니다.
-**사용법**
-1. 상단 **더 보기 → 진단** (`Esc`로 닫기, **↻ 다시 스캔**).
-2. `전체 / 🔒 보안 / 📐 설계 / 🐢 DB·N+1` 버튼으로 걸러 봅니다.
-3. 항목 오른쪽의 `파일:줄 →` 링크를 누르면 그 코드로 이동합니다.
-
-![보안 진단](assets/shot-audit.png)
-
-> 샘플 `mini-library`는 진단 기능을 보여 주려고 일부러 나쁜 코드를 넣어 둔 앱이라 점수가 낮게 나옵니다.
-
-### #15 ~ #18 🔐 API심층 (탭 4개)
-상단 **더 보기 → API 심층** 에 탭 4개가 들어 있습니다 (`Esc`로 닫기, **↻ 새로고침**).
-
-| # | 탭 | 하는 일 | 화면 |
+| 메서드 | 경로 | 설명 (OpenAPI summary) | 응답 형식 |
 |---|---|---|---|
-| 15 | ① 🔐 인증·인가 매트릭스 | API별 공개 / 401 / 403 등급, **인증 없는 쓰기 API** 경고. `테스트`·`🔑 로그인 토큰 발급` 버튼으로 샌드박스(#20)를 바로 엽니다. | ![인증·인가](assets/shot-auth-matrix.png) |
-| 16 | ②③ 📜 미들웨어 & API 계약서 | 요청 파이프라인(미들웨어·예외 처리기) + API별 입력·응답·상태코드 | ![계약서](assets/shot-contracts.png) |
-| 17 | ④ 🗄️ 실시간 DB & SQL | 프로젝트 안 SQLite 테이블·행 미리보기(민감 컬럼 마스킹), `logs/`의 SQL | ![실시간 DB](assets/shot-db-live.png) |
-| 18 | ⑤ 🌐 외부·업로드·테스트 | 외부 HTTP 호출, BackgroundTasks, 업로드 처리, 테스트 커버리지 *(커버리지는 테스트 코드 안 URL 문자열을 맞춰 보는 추정치입니다)* | ![외부·테스트](assets/shot-outbound.png) |
+| GET | `/api/status` | 변경 감지용 파일 지문 | JSON 객체 |
+| GET | `/api/map` | 레인 지도·ERD·API 목록 전체 | JSON 객체 |
+| GET | `/api/tree` | 파일 트리 (사이드바) | JSON 객체 |
+| GET | `/api/textfile` | 텍스트 파일 미리보기 (.env 값은 마스킹) | JSON 객체 |
+| GET | `/api/file` | 파이썬 파일 코드 + 줄별 힌트 + 원리 분석 | JSON 객체 |
+| GET | `/api/xray_list` | 해부할 수 있는 함수 목록 | JSON 객체 |
+| GET | `/api/xray` | 함수 1개 해부 (순서도·변수 시뮬레이터·한 줄 해부·ORM→SQL·호출 릴레이) | JSON 객체 |
+| GET | `/api/glossary` | 내 프로젝트 코드로 보는 파이썬·백엔드 원리 | JSON 객체 |
+| GET | `/api/audit` | 보안·설계·N+1 진단 | JSON 객체 |
+| GET | `/api/auth_matrix` | 인증·인가 매트릭스 (401/403) | JSON 객체 |
+| GET | `/api/contracts` | 미들웨어 파이프라인 + API 계약서(상태코드) | JSON 객체 |
+| GET | `/api/db_overview` | SQLite 실제 데이터 미리보기 | JSON 객체 |
+| GET | `/api/outbound` | 외부 호출·파일 업로드·테스트 커버리지 | JSON 객체 |
+| GET | `/api/alembic` | Alembic 마이그레이션 타임라인 & 모델 불일치(drift) | JSON 객체 |
+| GET | `/api/test_map` | 테스트 지도 (어떤 테스트가 어떤 API를 부르는지) | JSON 객체 |
+| GET | `/api/env_flow` | 환경변수 흐름 지도 (Dockerfile·compose·CI·코드) | JSON 객체 |
+| GET | `/api/log_config` | 로깅 설정·수준별 사용 현황 분석 | JSON 객체 |
+| GET | `/api/diagnosis_report` | 진단·조치 결과표 (JSON·CSV·Markdown) | JSON 객체 또는 CSV/Markdown 텍스트 |
+| GET | `/api/trace_detail` | API 1개의 바통 터치 단계 카드 | JSON 객체 |
+| GET | `/api/sandbox/spec` | 엔드포인트 요청 양식 + 샘플 데이터 | JSON 객체 |
+| POST | `/api/sandbox/run` | 내 로컬 서버로 요청 실행 (+ SQLite 전/후 비교) | JSON 객체 |
+| GET | `/api/live_errors` | 현재 에러 목록과 점멸 중인 파일 | JSON 객체 |
+| POST | `/api/live_errors` | 에러 이벤트 1건 기록 | JSON 객체 |
+| POST | `/api/live_errors/clear` | 에러 해소 처리 (file 생략 시 전체) | JSON 객체 |
+| GET | `/api/live_errors/logs` | 수준별 실시간 로그 목록 조회 | JSON 객체 |
+| POST | `/api/live_errors/logs` | 수준별 실시간 로그 배치 기록 | JSON 객체 |
 
-### #19 🕰️ DB 이력 (Alembic)
-**하는 일:** 마이그레이션 리비전 타임라인과, 모델과 마이그레이션이 어긋난 부분(drift)을 보여 줍니다. Alembic을 쓰지 않는 프로젝트면 초기화 안내가 나옵니다.
-**사용법:** 상단 **더 보기 → DB 이력** (**↻ 다시 스캔**).
+OpenAPI 기준 API operation은 26개입니다. FastAPI의 `/docs`와 `/openapi.json`은 프레임워크가 제공합니다.
 
-![Alembic 이력](assets/shot-alembic.png)
+## 진단 규칙
 
----
+규칙은 코드 패턴을 찾는 정적 분석입니다. 패턴 결과는 **의심**이며 사람의 확인이 필요합니다. 구조적으로 확정 가능한 `.env` 노출 등 일부 결과만 **확인됨**입니다. 위험도는 한 규칙 안에서도 상황에 따라 달라집니다.
 
-<a id="f4"></a>
+| 규칙 ID | 잡는 예 | 잡지 않는 예·한계 | 조치 방향 | 강의 |
+|---|---|---|---|---|
+| SEC-001 | 코드·설정의 하드코딩 시크릿 | 예시용 placeholder | 환경변수·시크릿 저장소 사용 | P33 |
+| SEC-002 | 약한 시크릿 기본값 | 강한 값이라고 자동 증명하지 않음 | 기본값 제거, 필수 설정 검증 | P33 |
+| SEC-003 | 문자열 결합 SQL | 파라미터 바인딩 쿼리 | 바인딩 변수 사용 | P30 |
+| SEC-004 | eval·exec·pickle·shell 실행 | 단순 이름 언급 | 안전한 파서·인자 배열 사용 | P31 |
+| SEC-005 | 넓은 CORS 허용 | 고정된 제한 origin | 허용 origin을 명시 | — |
+| SEC-006 | 로그의 민감정보 사용 | 변수명만으로 실제 값 확인 불가 | 민감 필드 제외·마스킹 | P35 |
+| SEC-008 | 저장소에 추적되는 `.env` | 무시 규칙 안의 예시 파일 | 실제 환경파일 제거·ignore | P33 |
+| SEC-010 | 입력값이 파일 경로를 만듦 | 안전한 루트 경계 검사 | 허용 목록·루트 경계 검사 | P30 |
+| SEC-011 | 입력이 HTML에 반영됨 | 안전하게 escape한 텍스트 | 템플릿 자동 escape | P31 |
+| SEC-012 | 업로드 형식·크기 검증 부족 | 모든 저장 방식을 완전히 증명하지 않음 | 크기·내용·확장자 검증 | P31 |
+| SEC-013 | 입력이 OS 명령으로 전달됨 | 셸을 쓰지 않는 고정 인자 | 셸 회피·인자 검증 | P31 |
+| SEC-014 | 소유자 확인 없는 객체 접근 | 정적 추적이 연결하지 못하는 권한 검사 | 객체별 소유권·역할 검사 | P32 |
+| SEC-015 | 평문·빠른 비밀번호 해시 | 컬럼명만으로 저장 형식 단정 안 함 | 느린 비밀번호 해시 사용 | P33 |
+| SEC-016 | 로그인 제한 누락 패턴 | 외부 gateway 제한은 완전히 추적하지 못함 | 계정/IP별 rate limit | P34 |
+| SEC-017 | 디버그·예외 정보 노출 | 일반 오류 응답 | 일반 응답, 상세 로그 분리 | P35 |
+| SEC-019 | 요청의 전달 헤더를 IP로 신뢰 | 신뢰 프록시 설정은 문맥 필요 | 신뢰 프록시만 전달값 제공 | P34 |
+| TOC-001 | ORM 카운터 확인 뒤 변경 | 조건부 UPDATE·행 잠금 등 | 원자적 조건부 갱신 | P36 |
+| TOC-002 | 존재·개수 확인 뒤 행 추가 | 유니크 제약·부분 유니크 인덱스 | DB 제약과 충돌 처리 | P36 |
+| DES-001 | 응답 모델 미지정 후보 | 동적 반환·프레임워크 패턴은 놓칠 수 있음 | 명시적 응답 스키마 | — |
+| DES-002 | 목록 API의 페이지네이션 누락 | 목록 응답을 확인할 수 없는 경우 | 제한·페이지네이션 추가 | — |
+| DES-003 | 반복 조회(N+1) 후보 | 별칭·복잡한 호출은 정적 분석 한계 | eager loading·묶음 조회 | — |
+| DB-001 | 반복문 안 조회 후보 | 비DB 반복·호출 추적 한계 | 묶음 조회 | — |
+| DB-002 | 사용하지 않는 조회 결과 후보 | 동적 사용·간접 소비 | 불필요한 조회 제거 | — |
+| DB-003 | 트랜잭션 처리 후보 | 프레임워크가 관리하는 경계는 불완전 | 명시적 트랜잭션 경계 | — |
+| DB-004 | 세션 종료 누락 후보 | 의존성 외부 수명 주기 | `finally`에서 세션 정리 | — |
 
-## ⚡ 실전 도구
+### 환경·로그·테스트 규칙 (진단 점수와 별개)
 
-### #20 ⚡ API 테스트 샌드박스
-**하는 일:** 샘플 요청을 자동으로 만들고, **내 로컬 백엔드**를 호출합니다. 로그인 응답의 JWT를 자동으로 저장해 다음 요청에 넣어 주고, 요청 전/후 SQLite 행 변화(INSERT/UPDATE/DELETE)를 비교합니다. curl 명령도 복사할 수 있습니다.
-**사용법**
-1. 샘플 백엔드를 먼저 띄웁니다: `cd samples/mini-library && uvicorn main:app --host 127.0.0.1 --port 8000` (스튜디오와 **다른 포트**여야 합니다).
-2. 상단 **더 보기 → API 테스트** → 위쪽 드롭다운에서 API 선택 (예: `[POST] /auth/token`) → **요청 전송**. 토큰이 자동 저장됩니다.
-3. `[POST] /books`를 고르고 본문을 확인한 뒤 **요청 전송 (+ DB 변화 감지)**. 기본 본문의 `isbn`(`978-89-76543-21-0`)은 샘플 DB의 기존 책과 겹치지 않아 첫 요청은 `201 Created`가 됩니다.
+| 규칙 ID | 잡는 예 | 잡지 않는 예·한계 |
+|---|---|---|
+| ENV-001 | 파일에 적힌 비밀값 | placeholder 구분은 제한적 |
+| ENV-002 | 컨테이너 안 서비스 연결에 localhost 사용 | 런타임 DNS를 확인하지 않음 |
+| ENV-003 | 코드가 읽지만 설정에 정의되지 않은 변수 | 동적 변수명 |
+| ENV-004 | 설정 변수를 코드에서 읽지 않는 후보 | 외부 런타임 주입 |
+| ENV-005 | 컨테이너 간 host 공개 포트 사용 | 사용자 정의 네트워크 추론 한계 |
+| ENV-006 | 컨테이너 기동 설정의 주소 문제 | 실제 배포망 검증 아님 |
+| ENV-007 | 의존 서비스 health 준비 대기 누락 | 앱 자체 재시도 정책 |
+| LOG-001 | 설정 없이 logger/print 사용 | 프레임워크 외부 설정 |
+| LOG-002 | DEBUG 수준 고정 | 런타임 환경별 설정 |
+| LOG-003 | 라우터·서비스의 `print()` | 다른 모듈 출력 |
+| LOG-004 | 예외를 삼키는 처리 | 의도된 대체 결과인지 문맥 필요 |
+| LOG-005 | `logger.error()`만 기록 | 별도 예외 전파 맥락 |
+| TST-001 | dependency override 정리 누락 | 테스트 밖 fixture 간접 관리 |
+| TST-002 | 요청 후 결과 assertion 누락 | 커스텀 assertion 추적 한계 |
+| TST-003 | 운영 DB 사용 가능성 | 런타임 연결 설정 추론 한계 |
 
-![API 테스트 샌드박스](assets/shot-sandbox.png)
+## 샘플 규칙과 함수
 
-> ℹ️ 같은 `isbn`으로 한 번 더 보내면 UNIQUE 제약 때문에 실패할 수 있습니다. 요청을 보내면 `samples/mini-library/library.db`가 실제로 바뀌므로, 되돌리려면 `git checkout -- samples/mini-library/library.db` 하세요.
+`vuln-demo`의 취약 함수 4개는 TOCTOU 의심 후보를 보여 줍니다. 대응되는 안전 함수 4개는 정적 진단에서 제외되는 패턴입니다. 자세한 위치와 기대 위험도는 [샘플 README](../samples/vuln-demo/README.md)에 있습니다.
 
-보호 장치: `127.0.0.1` / `localhost` / `::1`만 호출 · 리다이렉트를 따라가지 않음 · 스튜디오 자신의 포트 호출 불가 · 요청 시간 제한 8초 · `Authorization` 등은 `[MASKED]`로 표시. (`GET /api/sandbox/spec`, `POST /api/sandbox/run`)
+## 한계와 앞으로 할 일
 
-### #21 🔴 실시간 에러 점멸 ⭐
-**하는 일:** 서버 로그의 에러를 받아, 해당 **파일 카드를 빨갛게 깜빡이게** 합니다. 상단 **더 보기** 안의 **에러 N**이 바뀌고, 눌러서 에러 목록과 원인 진단을 볼 수 있습니다.
-**사용법:** 서버 로그를 `live_errors.py --pipe`로 연결합니다(README의 [`--pipe` 섹션](../README.md#pipe) 참고).
-
-```bash
-# 터미널 1) 스튜디오          python devtools/run_studio.py
-# 터미널 2) 샘플 백엔드 폴더에서
-cd samples/mini-library
-uvicorn main:app --host 127.0.0.1 --port 8000 2>&1 | python ../../devtools/live_errors.py --pipe --root .
-# 터미널 3) 일부러 에러 내기 (0으로 나누기 → 500)
-curl "http://127.0.0.1:8000/books/debug?expr=1/0"
-```
-
-![에러 점멸](assets/shot-pipe-blink.png)
-![에러 목록](assets/shot-live-errors.png)
-
-- 점멸은 해소되지 않은 에러가 **5분 안**일 때 유지되고, 목록에서 **해소**할 수 있습니다.
-- 연결 없이 점멸만 시험하려면 에러 목록 창의 **점멸 테스트** 버튼 또는 `python devtools/live_errors.py --test-notify`.
-- 에러 목록은 서버 메모리에만 있어 스튜디오를 끄면 사라집니다.
-
-![--pipe 데모](assets/demo-3-pipe-live-blink.gif)
-
-### #21-1 🧹 `logclean` 로그 정제기
-**하는 일:** 노이즈 제거 · 트레이스백 요약 · 비밀값 마스킹 · 원인 진단 · 시간창 보안 경고. `--pipe`의 일부이면서 단독으로도 쓸 수 있습니다.
-
-```bash
-python devtools/logclean.py --demo                      # 예시 로그로 체험
-python devtools/logclean.py error.log                   # 파일 분석
-uvicorn main:app 2>&1 | python devtools/logclean.py     # 실시간 파이프
-python devtools/logclean.py --clip                      # 클립보드 분석 (macOS pbpaste / Windows Get-Clipboard / Linux wl-paste·xclip·xsel)
-python devtools/logclean.py error.log --json            # JSON 줄(JSONL) 출력
-python devtools/logclean.py error.log --mask-email      # 이메일도 가리기
-python devtools/logclean.py -s --threshold 5 --window 30   # 30초 안에 401/404가 5번이면 경고 (파이프 입력 요약)
-```
-
-| 옵션 | 뜻 |
-|---|---|
-| `-s`, `--summary` | 파이프 입력을 실시간 출력 대신 **전체 요약**으로 |
-| `-c`, `--clip` | 클립보드 내용 1회 분석 |
-| `-a`, `--all` | 실시간 모드에서 정상 200 OK도 간략히 표시 |
-| `--threshold N` | 401/404/SSH 급증 경고 기준 횟수 (기본 4) |
-| `--window 초` | 경고 시간창 (기본 60) |
-| `--json` | 사람용 출력 대신 JSON 줄 |
-| `--mask-email` | 이메일 주소도 마스킹 |
-| `--no-color` | ANSI 색 끄기 (파일 저장용) |
-| `--demo` | 내장 샘플 로그로 즉시 체험 |
-
-![logclean --demo](assets/shot-logclean-demo.png)
-
----
-
-<a id="f5"></a>
-
-## 🖥️ 공통·기반
-
-### #22 🔒 시크릿 마스킹
-코드의 `password`/`secret`/`token` 값, DB URI 비밀번호, `.env` 값을 `[MASKED]`로 가립니다. 파일 상세·파일 트리 미리보기·샌드박스·logclean에 적용됩니다.
-
-### #23 📁 프로젝트 루트 자동 감지
-어디서 실행해도 실제 백엔드 루트를 찾습니다. 저장소만 받아 **인자 없이** 실행하면 샘플(`samples/mini-library`)을 엽니다. 반대로 `devtools/` 폴더를 내 백엔드 프로젝트 안에 넣어 쓰는 경우(상위 폴더에 `app/` 또는 `main.py`가 있음)에는 그 상위 폴더를 분석합니다.
-
-### #24 🖥️ 통합 서버
-- 기본: 127.0.0.1 전용 **FastAPI + uvicorn**. `python devtools/run_studio.py [폴더] [-p 포트] [--no-browser]`
-- `--legacy`: 표준 라이브러리 `http.server` 서버. 설치 없이 실행.
-- FastAPI 모드의 `/docs`(Swagger UI)와 `/openapi.json`.
-- 보호 장치(Host 403 · JSON 전용 POST 415 · 잘못된 값 422 · `/static` 안전 제공)는 [구조 설명](architecture.md#s5)을 참고하세요.
-
-![Swagger UI](assets/shot-swagger-docs.png)
-
-### #25 🧾 터미널 요약 / 단독 실행
-```bash
-python devtools/codemap.py samples/mini-library --cli                 # 터미널 텍스트 요약
-python devtools/codemap.py samples/mini-library -p 8766 --no-browser  # 지도 단계만 있는 단독 서버
-python devtools/codemap_xray.py samples/mini-library -p 8767 --no-browser   # + 파일 트리·함수 해부실
-```
-단독 서버는 읽기 전용(GET만)이며 Host+포트 검사가 같이 적용됩니다.
-
-![단독 서버(지도 단계)](assets/shot-standalone-codemap.png)
-
----
-
-<a id="f6"></a>
-
-## 💡 처음 쓰는 분께 추천하는 순서
-
-```mermaid
-flowchart LR
-    A["1️⃣ 🧱 레인 지도<br/>전체 모양 보기"] --> B["2️⃣ ⚡ API 경로 추적<br/>요청이 지나가는 길"]
-    B --> C["3️⃣ 💡 코드·주석 탭<br/>줄별 한글 힌트"]
-    C --> D["4️⃣ 함수 해부실<br/>함수 속 흐름·SQL"]
-    D --> E["5️⃣ 🛡️ 진단<br/>고칠 점 찾기"]
-    E --> F["6️⃣ 🔴 --pipe<br/>실제 에러를 지도에서 보기"]
-```
-
-> 📝 **TODO(작성자 확인):** 위 추천 순서는 초안 작성자가 정한 것입니다. 수업에서 실제로 쓰는 순서가 있으면 알려 주세요.
+- **AWS 레슨 P40~P42**(S12): EC2/컨테이너 배포·보안 그룹·IAM·비밀 관리 점검 — 이 도구는 아직 다루지 않습니다.
+- SSRF(P31) 탐지, `bandit`·`pip-audit` 결과 연동(P37 — 현재 결과표에는 "직접 실행" 안내만), 안전하지 않은 역직렬화 `yaml.load`·`X-Role` 헤더 신뢰·`/debug/config` 유사 규칙(P38 실습 앱의 패턴), 템플릿 `|safe`·프런트 `innerHTML` 정적 분석.
+- 테인트 분석 2단계 이상, 다중 테이블 불변식·비동기 경쟁 탐지, PostgreSQL에서의 실제 동시성 재현 테스트.
+- YAML 앵커·별칭·여러 줄 flow 컬렉션, Helm/Kubernetes, `logclean`의 대괄호 로그 형식.
+- 결과표의 `bandit`/`pip-audit` 자동 실행(보안상 서브프로세스 금지 원칙과 충돌하므로 별도 설계 필요).
