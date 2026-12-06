@@ -39,6 +39,7 @@ import envflow_engine
 import live_errors
 import loglevel_engine
 import outbound_coverage
+import rule_catalog
 import sandbox_proxy
 import studio_ui
 import testmap_engine
@@ -196,6 +197,11 @@ def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
 
             if parsed.path == "/api/audit":
                 self._send_json(audit_engine.run_audit(root))
+                return
+
+            if parsed.path == "/api/rules":
+                cat = qs.get("category", [None])[0]
+                self._send_json(rule_catalog.build_rules_catalog(root, category=cat))
                 return
 
             if parsed.path == "/api/diagnosis_report":
