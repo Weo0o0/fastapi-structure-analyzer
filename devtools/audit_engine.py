@@ -42,11 +42,11 @@ RULE_META = {
     "TOC-001": {"lesson": "P36", "verdict": "suspected", "kisa_type": "시간 및 상태"},
     "TOC-002": {"lesson": "P36", "verdict": "suspected", "kisa_type": "시간 및 상태"},
     "DES-001": {"lesson": None, "verdict": "suspected", "kisa_type": "캡슐화"},
-    "DES-002": {"lesson": None, "verdict": "suspected", "kisa_type": ""},
-    "DES-003": {"lesson": None, "verdict": "suspected", "kisa_type": ""},
-    "DB-001": {"lesson": None, "verdict": "suspected", "kisa_type": ""},
-    "DB-002": {"lesson": None, "verdict": "suspected", "kisa_type": ""},
-    "DB-003": {"lesson": None, "verdict": "suspected", "kisa_type": ""},
+    "DES-002": {"lesson": None, "verdict": "suspected", "kisa_type": "해당 없음(설계·성능)"},
+    "DES-003": {"lesson": None, "verdict": "suspected", "kisa_type": "해당 없음(설계·성능)"},
+    "DB-001": {"lesson": None, "verdict": "suspected", "kisa_type": "해당 없음(설계·성능)"},
+    "DB-002": {"lesson": None, "verdict": "suspected", "kisa_type": "해당 없음(설계·성능)"},
+    "DB-003": {"lesson": None, "verdict": "suspected", "kisa_type": "해당 없음(설계·성능)"},
     "DB-004": {"lesson": None, "verdict": "suspected", "kisa_type": "코드오류"},
 }
 

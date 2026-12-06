@@ -96,7 +96,7 @@ def build_rows(root: Path, scope: str = "security") -> tuple[dict[str, Any], lis
     by_type = {t: 0 for t in TYPES}
     for index, f in enumerate(findings, 1):
         meta = audit_engine.RULE_META.get(f["id"], {})
-        is_non_security = not meta.get("kisa_type")
+        is_non_security = f["id"] not in audit_engine.KISA_ITEM
         kind = "해당 없음(설계·성능)" if is_non_security else meta["kisa_type"]
         severity = RISK.get(f["severity"], "낮음")
         by_risk[severity] += 1
