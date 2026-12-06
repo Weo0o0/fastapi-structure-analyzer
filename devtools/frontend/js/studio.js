@@ -14,11 +14,20 @@ document.addEventListener("click", (e) => {
     if (auditBtn.dataset.auditLesson) setAuditLesson(auditBtn.dataset.auditLesson);
     return;
   }
+  const ruleToggle = e.target.closest("[data-rule-toggle]");
+  if (ruleToggle && !e.target.closest(".lesson-chip")) { toggleRule(ruleToggle.dataset.ruleToggle); return; }
+  const ruleCat = e.target.closest("[data-rule-cat]");
+  if (ruleCat) { setRulesCategory(ruleCat.dataset.ruleCat); return; }
   const link = e.target.closest("[data-jump]");
   if (!link) return;
   if (link.closest("#auditBg")) closeStudioModal("auditBg");
   if (link.dataset.jump.endsWith(".py")) jumpCode(link.dataset.jump, Number(link.dataset.line) || 1);
   else onTreeFileClick(link.dataset.jump, false);
+});
+
+document.addEventListener("input", (e) => {
+  const search = e.target.closest("#rulesSearch");
+  if (search) setRulesQuery(search.value);
 });
 
 function closeStudioModal(id) {
@@ -53,6 +62,15 @@ function lessonChip(code) {
   const key = String(code || "").trim();
   const url = LESSON_URLS[key] || LESSON_BASE_URL;
   return `<a class="mini-chip lesson-chip" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(key || "강의")}</a>`;
+}
+
+function accessSummary(ep) {
+  const text = ep && ep.access_summary;
+  if (!text) return "";
+  const file = ep.access_file;
+  if (!file) return `<div class="access-summary">${esc(text)}</div>`;
+  const line = Number(ep.access_line) || 1;
+  return `<div class="access-summary" data-jump="${esc(file)}" data-line="${line}">${esc(text)}</div>`;
 }
 
 function copyStudioText(txt, msg = "클립보드에 복사했습니다.") {
@@ -160,7 +178,7 @@ function renderDeepTab() {
           <tbody>
             ${rows.map(ep => `
               <tr>
-                <td class="mono" style="white-space:nowrap;"><b style="color:var(--cyan);">${esc(ep.method)}</b> ${esc(ep.full_path)}</td>
+                <td><div class="mono" style="white-space:nowrap;"><b style="color:var(--cyan);">${esc(ep.method)}</b> ${esc(ep.full_path)}</div>${accessSummary(ep)}</td>
                 <td style="white-space:nowrap;"><span class="sev-pill auth-${esc(ep.level)}">${esc(ep.level_label)}</span></td>
                 <td style="font-size:11.5px;color:#cbd5e1;">${esc(ep.reasons.join(" · "))}</td>
                 <td style="white-space:nowrap;">
@@ -237,9 +255,16 @@ function renderDeepTab() {
                 <button class="btn" style="padding:2px 7px;font-size:11px;" onclick="closeStudioModal('deepBg'); jumpCode('${esc(c.file)}', ${c.line});">${esc(c.file)}:${c.line}</button>
               </div>
             </div>
+            ${accessSummary(c)}
             <div style="font-size:11.5px;color:#cbd5e1;margin-bottom:6px;">${esc(c.summary)}</div>
             <div style="margin-bottom:6px;">
-              ${c.status_codes.map(sc => `<span class="code-pill ${sc.kind==='success'?'cp-ok':(sc.kind==='validation'?'cp-val':'cp-err')}" title="${esc(sc.desc)}">${sc.code ? sc.code : 'EXC'} ${esc(sc.desc.slice(0,32))}</span>`).join("")}
+              ${c.status_codes.map(sc => {
+                const desc = String(sc.desc || "");
+                const loc = sc.file ? ` · ${sc.file}${sc.line != null ? ":" + sc.line : ""}` : "";
+                const jump = sc.file ? ` data-jump="${esc(sc.file)}" data-line="${Number(sc.line) || 1}"` : "";
+                const cls = sc.kind==='success'?'cp-ok':(sc.kind==='validation'?'cp-val':'cp-err');
+                return `<span class="code-pill ${cls}" title="${esc(desc + loc)}"${jump}>${sc.code ? esc(sc.code) : 'EXC'} ${esc(desc.slice(0,32))}</span>`;
+              }).join("")}
             </div>
             ${paramTags.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;">${paramTags.join("")}</div>` : `<div style="font-size:11px;color:var(--muted);">입력 파라미터 없음</div>`}
           </div>
@@ -606,18 +631,24 @@ let AUDIT_LESSON = "ALL";
 let AUDIT_TAB = "findings";
 let AUDIT_REPORT_SCOPE = "security";
 let AUDIT_REPORT_CACHE = {};
+let RULES_DATA = null;
+let RULES_QUERY = "";
+let RULES_CAT = "ALL";
+const RULES_EXPANDED = new Set();
 
 function openAudit(tab = "findings") { document.getElementById("auditBg").classList.add("open"); loadAudit(tab); }
 function loadAuditTab(tab) {
   AUDIT_TAB = tab;
   document.querySelectorAll("#auditBg .stab[data-atab]").forEach(b => b.classList.toggle("active", b.dataset.atab === tab));
   if (tab === "report") { loadAuditReport(); return; }
+  if (tab === "rules") { loadRules(); return; }
   if (!AUDIT_DATA) { loadAudit("findings"); return; }
   renderAudit();
 }
 async function loadAudit(tab = AUDIT_TAB) {
   AUDIT_TAB = tab;
   document.querySelectorAll("#auditBg .stab[data-atab]").forEach(b => b.classList.toggle("active", b.dataset.atab === tab));
+  if (tab === "rules") { loadRules(true); return; }
   const body = document.getElementById("auditBody");
   body.innerHTML = `<div style="text-align:center;padding:36px;color:var(--muted);">정밀 진단 중...</div>`;
   try {
@@ -706,9 +737,113 @@ function renderAudit() {
         ${it.what ? `<div class="finding-desc"><b>무엇인가요?</b> ${esc(it.what)}</div>` : ""}
         <div class="finding-desc"><b>왜 위험한가요?</b> ${esc(it.risk || "")}</div>
         <div class="finding-desc"><b>어떻게 고치나요?</b> ${esc(fixText)}${fixCode ? `<pre class="mini-pre mono">${esc(fixCode)}</pre>` : ""}</div>
+        ${it.verdict === "suspected" && it.caveat ? `<div class="finding-desc">이 경우엔 괜찮을 수도 있어요: ${esc(it.caveat)}</div>` : ""}
       </div>`;
     }).join("") : `<div class="sec-box" style="text-align:center;padding:24px;color:var(--muted);">선택한 조건에 해당하는 진단이 없습니다.</div>`}
   `;
+}
+
+const RULE_CAT_GROUPS = { ALL: null, SEC: ["SEC"], TOC: ["TOC"], ENV: ["ENV"], LOG: ["LOG"], DTT: ["DES", "DB", "TST"] };
+const RULE_CAT_LABEL = { ALL: "전체", SEC: "SEC", TOC: "TOC", ENV: "ENV", LOG: "LOG", DTT: "설계·성능·테스트" };
+
+async function loadRules(force = false) {
+  if (!force && RULES_DATA) { renderRules(); return; }
+  const body = document.getElementById("auditBody");
+  body.innerHTML = `<div style="text-align:center;padding:36px;color:var(--muted);">규칙 도감을 불러오는 중...</div>`;
+  try {
+    const res = await fetch("/api/rules");
+    RULES_DATA = await res.json();
+  } catch (e) {
+    RULES_DATA = { error: "규칙 도감을 불러오지 못했습니다." };
+  }
+  renderRules();
+}
+
+function setRulesQuery(v) { RULES_QUERY = String(v || ""); renderRulesList(); }
+function setRulesCategory(cat) { RULES_CAT = cat; renderRules(); }
+function toggleRule(id) {
+  if (RULES_EXPANDED.has(id)) RULES_EXPANDED.delete(id); else RULES_EXPANDED.add(id);
+  renderRulesList();
+}
+
+function filteredRules() {
+  const rules = Array.isArray(RULES_DATA && RULES_DATA.rules) ? RULES_DATA.rules : [];
+  const active = RULE_CAT_GROUPS[RULES_CAT];
+  const q = RULES_QUERY.toLowerCase();
+  return rules.filter(r => {
+    if (active && !active.includes(r.category)) return false;
+    if (!q) return true;
+    return [r.id, r.catches, r.limits, r.fix, r.lesson].join(" ").toLowerCase().includes(q);
+  });
+}
+
+function renderRules() {
+  const body = document.getElementById("auditBody");
+  if (!RULES_DATA) return;
+  const d = RULES_DATA;
+  if (d.error) { body.innerHTML = `<div class="sec-box">${esc(d.error)}</div>`; return; }
+  const rules = Array.isArray(d.rules) ? d.rules : [];
+  const total = typeof d.total === "number" ? d.total : rules.length;
+  const catBtn = (key) => {
+    const group = RULE_CAT_GROUPS[key];
+    const count = key === "ALL" ? rules.length : rules.filter(r => group && group.includes(r.category)).length;
+    return `<button class="seg-btn ${RULES_CAT===key?'active':''}" data-rule-cat="${esc(key)}">${esc(RULE_CAT_LABEL[key])} (${count})</button>`;
+  };
+  body.innerHTML = `
+    <div class="score-hero">
+      <div>
+        <strong style="font-size:14.5px;color:var(--text);">규칙 도감</strong>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px;">분석기가 잡는 규칙 ${esc(total)}개를 검색하고 이 프로젝트에서 걸린 위치를 확인합니다.</div>
+      </div>
+      <div class="seg-toggle">${["ALL","SEC","TOC","ENV","LOG","DTT"].map(catBtn).join("")}</div>
+    </div>
+    <div class="sec-box">
+      <input class="sb-input" id="rulesSearch" placeholder="ID·잡는 것·한계·고치는 법·강의 검색..." value="${esc(RULES_QUERY)}" />
+    </div>
+    <div id="rulesList"></div>
+  `;
+  renderRulesList();
+}
+
+function renderRulesList() {
+  const list = document.getElementById("rulesList");
+  if (!list || !RULES_DATA) return;
+  const rules = filteredRules();
+  if (!rules.length) {
+    list.innerHTML = `<div class="sec-box" style="text-align:center;padding:24px;color:var(--muted);">검색 결과가 없습니다.</div>`;
+    return;
+  }
+  list.innerHTML = rules.map(renderRuleRow).join("");
+}
+
+function renderRuleRow(r) {
+  const id = String(r.id || "");
+  const open = RULES_EXPANDED.has(id);
+  const count = Number(r.finding_count) || 0;
+  const countHtml = count
+    ? `<span class="mini-chip rule-count">${esc(count)}건</span>`
+    : `<span class="mini-chip rule-count" style="color:var(--muted);">없음</span>`;
+  const lesson = r.lesson
+    ? lessonChip(r.lesson)
+    : `<span class="mini-chip" style="color:var(--muted);">강의 없음</span>`;
+  const findings = Array.isArray(r.findings) ? r.findings : [];
+  const detail = open ? `
+    <div class="rule-detail">
+      <div class="finding-desc"><b>한계</b> ${esc(r.limits || "")}</div>
+      <div class="finding-desc"><b>고치는 법</b> ${esc(r.fix || "")}</div>
+      ${findings.length ? `<div class="finding-desc"><b>걸린 항목</b>${findings.map(f => `<span class="line-jump mono" data-jump="${esc(f.file)}" data-line="${Number(f.line) || 1}">${esc(f.file)}:${f.line != null ? esc(f.line) : "?"}${f.severity ? " · " + esc(f.severity) : ""} ${esc(f.title || "")}</span>`).join("")}</div>` : ""}
+    </div>` : "";
+  return `
+    <div class="finding-card">
+      <div class="rule-head" data-rule-toggle="${esc(id)}">
+        <span class="mini-chip">${esc(r.category || "")}</span>
+        <span class="mono" style="font-weight:600;">${esc(id)}</span>
+        ${lesson}
+        <span class="rule-catches" style="font-size:12px;">${esc(r.catches || "")}</span>
+        ${countHtml}
+      </div>
+      ${detail}
+    </div>`;
 }
 
 function setAuditReportScope(scope) { AUDIT_REPORT_SCOPE = scope; loadAuditReport(true); }

@@ -545,5 +545,113 @@ class Day6UiStringTests(unittest.TestCase):
         self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", self.report + self.copy_md))
 
 
+class ImproveCoreUiStringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (REPO / "devtools/frontend/index.html").read_text(encoding="utf-8")
+        cls.css = (REPO / "devtools/frontend/css/studio.css").read_text(encoding="utf-8")
+        cls.js = (REPO / "devtools/frontend/js/studio.js").read_text(encoding="utf-8")
+        cls.improve_css = "\n".join(
+            re.findall(r"/\* improve-core:start \*/(.*?)/\* improve-core:end \*/", cls.css, re.S)
+        )
+        cls.audit = cls.js.split("function renderAudit()", 1)[1].split("const RULE_CAT_GROUPS", 1)[0]
+        cls.rules = cls.js.split("const RULE_CAT_GROUPS", 1)[1].split("function setAuditReportScope", 1)[0]
+        cls.access_helper = cls.js.split("function accessSummary(", 1)[1].split("function copyStudioText(", 1)[0]
+
+    def test_rules_tab_marker_search_and_filter(self):
+        self.assertIn('data-atab="rules"', self.html)
+        self.assertIn("규칙 도감", self.html)
+        self.assertIn('id="rulesSearch"', self.rules)
+        self.assertIn('data-rule-cat="${esc(key)}"', self.rules)
+        for cat in ("ALL", "SEC", "TOC", "ENV", "LOG", "DTT"):
+            self.assertIn(f'"{cat}"', self.rules)
+        self.assertIn("function renderRuleRow", self.rules)
+        self.assertIn("lessonChip(r.lesson)", self.rules)
+        self.assertIn("강의 없음", self.rules)
+        self.assertIn("finding_count", self.rules)
+        self.assertIn("없음", self.rules)
+
+    def test_rules_tab_delegation_and_scoped_selector(self):
+        body = self.js.split("function loadAuditTab(", 1)[1].split("async function loadAudit(", 1)[0]
+        self.assertIn('querySelectorAll("#auditBg .stab[data-atab]")', body)
+        self.assertIn('tab === "rules"', body)
+        self.assertNotIn('querySelectorAll(".stab")', body)
+        top = self.js.split('document.addEventListener("click", (e) => {', 1)[1].split("function closeStudioModal", 1)[0]
+        self.assertIn('closest("[data-rule-toggle]")', top)
+        self.assertIn('closest("[data-rule-cat]")', top)
+        self.assertIn('closest("#rulesSearch")', self.js)
+
+    def test_access_summary_rendering_and_status_pill_jump(self):
+        for token in ("ep.access_summary", "ep.access_file", "ep.access_line"):
+            self.assertIn(token, self.access_helper)
+        auth = self.js.split('if (DEEP_TAB === "auth")', 1)[1].split('if (DEEP_TAB === "contract")', 1)[0]
+        self.assertIn("${accessSummary(ep)}", auth)
+        contract = self.js.split('if (DEEP_TAB === "contract")', 1)[1].split('if (DEEP_TAB === "db")', 1)[0]
+        self.assertIn("${accessSummary(c)}", contract)
+        self.assertIn('data-jump="${esc(sc.file)}" data-line="${Number(sc.line) || 1}"', contract)
+        self.assertIn('title="${esc(desc + loc)}"', contract)
+        self.assertNotRegex(contract, r"onclick\s*=\s*['\"][^'\"]*esc\(")
+
+    def test_caveat_line_for_suspected(self):
+        self.assertIn('it.verdict === "suspected" && it.caveat', self.audit)
+        self.assertIn("이 경우엔 괜찮을 수도 있어요:", self.audit)
+        self.assertIn("${esc(it.caveat)}", self.audit)
+
+    def test_improve_core_css_block_has_no_hex_or_emoji(self):
+        self.assertTrue(self.improve_css.strip())
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", self.improve_css))
+        self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", self.improve_css))
+
+    def test_new_render_strings_have_no_emoji(self):
+        added = "\n".join((self.audit, self.rules, self.access_helper))
+        self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", added))
+
+    def test_new_onclick_esc_stays_zero(self):
+        expected = {"map.js": 10, "studio.js": 20, "xray.js": 8}
+        for name, want in expected.items():
+            text = (REPO / "devtools/frontend/js" / name).read_text(encoding="utf-8")
+            got = len([ln for ln in text.splitlines() if re.search(r"onclick=.*esc\(", ln)])
+            self.assertEqual(got, want, name)
+        for body in (self.audit, self.rules, self.access_helper):
+            self.assertNotRegex(body, r"onclick\s*=\s*['\"][^'\"]*esc\(")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_rules_render_filters_and_toggles(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const slice = source.slice(source.indexOf('const RULE_CAT_GROUPS'), source.indexOf('function setAuditReportScope'));
+const body = { innerHTML: '' };
+const list = { innerHTML: '' };
+const context = {
+  RULES_DATA: { total: 3, rules: [
+    { id: 'SEC-001', category: 'SEC', catches: '하드코딩 비밀', limits: '환경변수', fix: 'env', lesson: 'P30', finding_count: 2, findings: [{ file: 'app/x.py', line: 3, severity: 'HIGH', title: '비밀' }] },
+    { id: 'DES-001', category: 'DES', catches: '긴 함수', limits: '복잡도', fix: '분리', lesson: '', finding_count: 0, findings: [] },
+    { id: 'TST-001', category: 'TST', catches: '테스트 없음', limits: '모킹', fix: '추가', lesson: 'P35', finding_count: 0, findings: [] },
+  ] },
+  RULES_QUERY: '', RULES_CAT: 'ALL', RULES_EXPANDED: new Set(),
+  document: { getElementById(id) { return id === 'auditBody' ? body : id === 'rulesList' ? list : null; } },
+  esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); },
+  lessonChip(code) { return '<a class="mini-chip lesson-chip" href="#">' + code + '</a>'; },
+};
+vm.runInNewContext(slice, context);
+context.renderRules();
+if (!/SEC-001/.test(list.innerHTML) || !/DES-001/.test(list.innerHTML)) process.exit(1);
+if (/onclick=/.test(list.innerHTML)) process.exit(2);
+context.setRulesCategory('DTT');
+if (/SEC-001/.test(list.innerHTML) || !/DES-001/.test(list.innerHTML) || !/TST-001/.test(list.innerHTML)) process.exit(3);
+context.setRulesQuery('테스트');
+if (!/TST-001/.test(list.innerHTML) || /DES-001/.test(list.innerHTML)) process.exit(4);
+context.setRulesCategory('ALL');
+context.setRulesQuery('');
+context.toggleRule('SEC-001');
+if (!/data-jump="app\/x.py"/.test(list.innerHTML) || !/한계/.test(list.innerHTML)) process.exit(5);
+context.toggleRule('SEC-001');
+if (!/없음/.test(list.innerHTML)) process.exit(6);
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/studio.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
