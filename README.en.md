@@ -50,7 +50,7 @@ The top area contains the **Function Lab** and a **More** menu. Its items are AP
 |---|---|
 | API Deep Dive | Auth & Authorization · Middleware & API Contract · Live DB & SQL · Outbound, Upload & Tests · Test Map · Environment Flow |
 | Errors | Errors · Log Levels · Logging Config |
-| Audit | Findings · Diagnosis and Remediation Report |
+| Audit | Findings · Rule Catalog · Diagnosis and Remediation Report |
 
 ## 4. Feature list
 
@@ -62,10 +62,11 @@ The top area contains the **Function Lab** and a **More** menu. Its items are AP
 | Log levels and logging config | Errors modal | P28 | Inspects log events and static logging configuration. |
 | KISA-style security audit | Audit | P29–P35 | Marks code patterns for review. |
 | TOCTOU audit | Audit | P36 | Marks check-then-change or check-then-add race candidates. |
+| Access summary and status-code locations | API Deep Dive | P5, P16–P17 | Shows each API's access level in one line and links status codes to their file and line. |
 | Diagnosis and remediation report | Audit | P37–P39 | Views and exports JSON, CSV, or Markdown. |
-| Rule checks | Audit / API Deep Dive | P23–P39 | Includes 25 audit rules and separate ENV, LOG, and TST checks. |
+| Rule catalog | Audit | P23–P39 | Shows all 40 rule descriptions and limits in the UI and at `/api/rules`. Suspected findings include a reason the pattern may be acceptable. |
 
-The current OpenAPI document contains 26 API operations. See the [complete feature and API reference](docs/features.md#api-list).
+The current OpenAPI document contains 27 API operations. See the [complete feature and API reference](docs/features.md#api-list).
 
 ## 5. Audit rules
 
@@ -91,11 +92,11 @@ Severity can vary by detected pattern. `Confirmed` describes a code fact; patter
 | TOC-001 | Check-then-change counter race | HIGH/MEDIUM | P36 | Suspected |
 | TOC-002 | Check-then-add row race | HIGH/MEDIUM | P36 | Suspected |
 | DES-001 | Unspecified response schema | HIGH | — | Suspected |
-| DES-002 | Missing request body schema | MEDIUM | — | Suspected |
+| DES-002 | Raw dict/Any input schema candidate | MEDIUM | — | Suspected |
 | DES-003 | Missing list pagination | LOW | — | Suspected |
 | DB-001 | DB query inside loop (N+1) | HIGH | — | Suspected |
 | DB-002 | Eager loading recommendation | LOW | — | Suspected |
-| DB-003 | Missing commit after DB change | HIGH | — | Suspected |
+| DB-003 | Transaction handling candidate | HIGH | — | Suspected |
 | DB-004 | DB session not released | HIGH | — | Suspected |
 
 Environment, logging, and test checks do not affect the audit score.
@@ -140,11 +141,11 @@ The studio is limited to `127.0.0.1` and checks the Host header. POST accepts JS
 
 ## 9. Limits and suspected findings
 
-Pattern-based findings can be false positives and require human review. Security taint tracking follows only limited one-step flows; environment configuration parsing supports a subset of YAML. Test coverage and static logging checks are estimates. TOCTOU checks do not prove actual concurrent behavior.
+Pattern-based findings can be false positives and require human review. Suspected findings count for half their usual score weight, and include a reason the pattern may be acceptable. Access summaries come from static analysis; status-code entries link to the file and line where they occur. Security taint tracking follows only limited one-step flows; environment configuration parsing supports a subset of YAML. Test coverage and static logging checks are estimates. TOCTOU checks do not prove actual concurrent behavior.
 
 ## 10. Running tests
 
-The repository suite uses `unittest`; each sample's functional tests use `pytest`. The current repository suite passes 304 tests.
+The repository suite uses `unittest`; each sample's functional tests use `pytest`. The current repository suite has 336 tests.
 
 ### `--pipe` live error blink
 
@@ -187,6 +188,7 @@ python -m unittest discover -s tests
 ## 11. Backlog and license
 
 - **AWS lessons P40–P42** (S12): EC2/container deployment, security groups, IAM, and secret management are not covered yet.
+- Compare analyzer results with an uploaded OpenAPI (`openapi.json`) file. The analyzed application will not be started to fetch its document.
 - SSRF detection (P31), `bandit` and `pip-audit` integration (P37; the report currently gives manual-run instructions), unsafe `yaml.load`, trusting `X-Role`, `/debug/config`-like rules from the P38 practice app, and static checks for template `|safe` and frontend `innerHTML`.
 - Taint analysis beyond one step, multi-table invariants, async races, and real PostgreSQL concurrency tests.
 - YAML anchors, aliases, multiline flow collections, Helm/Kubernetes, and bracket-style `logclean` lines.

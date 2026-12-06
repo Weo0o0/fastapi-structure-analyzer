@@ -11,7 +11,7 @@ DEVTOOLS = ROOT / "devtools"
 if str(DEVTOOLS) not in sys.path:
     sys.path.insert(0, str(DEVTOOLS))
 
-import audit_engine  # noqa: E402
+import rule_catalog  # noqa: E402
 from studio_api.app import create_app  # noqa: E402
 
 
@@ -58,13 +58,9 @@ class DocsConsistencyTests(unittest.TestCase):
 
     def test_feature_rule_table_covers_all_rule_ids(self):
         text = (ROOT / "docs" / "features.md").read_text()
-        documented = set(re.findall(r"\| (`?(?:SEC|TOC|DES|DB|ENV|LOG|TST)-\d{3}`?) \|", text))
-        documented = {rule.strip("`") for rule in documented}
-        expected = set(audit_engine.RULE_META)
-        expected.update(f"ENV-{n:03}" for n in range(1, 8))
-        expected.update(f"LOG-{n:03}" for n in range(1, 6))
-        expected.update(f"TST-{n:03}" for n in range(1, 4))
-        self.assertLessEqual(expected, documented)
+        documented = dict(re.findall(r"^\| ([A-Z]+-\d{3}) \| ([A-Z]+) \|", text, re.M))
+        expected = {rule["id"]: rule["category"] for rule in rule_catalog.RULES}
+        self.assertEqual(expected, documented)
 
     def test_vuln_demo_warnings_are_present(self):
         ko = (ROOT / "README.md").read_text()
