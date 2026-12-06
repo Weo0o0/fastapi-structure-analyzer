@@ -56,6 +56,11 @@ VULN_ROWS = [
     ("SEC-017", "HIGH", "app/routers/errors.py", "debug_settings_vulnerable"),
     ("SEC-017", "HIGH", "main.py", ""),
     ("SEC-015", "LOW", "app/models.py", ""),
+    # day6.md §A.6 표의 TOCTOU 취약 4행
+    ("TOC-001", "HIGH", "app/routers/race.py", "reserve_item_vulnerable"),
+    ("TOC-001", "MEDIUM", "app/routers/race.py", "adjust_stock_vulnerable"),
+    ("TOC-002", "HIGH", "app/routers/race.py", "loan_book_vulnerable"),
+    ("TOC-002", "MEDIUM", "app/routers/race.py", "loan_limit_vulnerable"),
 ]
 
 # 4일차 머지 후 main(bcf8d55)의 run_audit(samples/mini-library) 실측값 9건: (id, file, line)
@@ -97,7 +102,7 @@ class VulnDemoAuditTests(unittest.TestCase):
         self.assertGreaterEqual(len(safe), 10)  # 이름이 바뀌어 검사 대상이 사라지는 일을 막는 확인
         safe.add("require_admin")  # 역할 403 오탐 방지 예(표의 list_all_admin_safe 짝)
         bad = [(f["id"], f["func"], f["line"]) for f in self.vuln["findings"]
-               if f["id"].startswith("SEC-") and f["func"] in safe]
+               if f["id"].startswith(("SEC-", "TOC-")) and f["func"] in safe]
         self.assertEqual(bad, [])
 
     def test_case26_mini_library_has_baseline_plus_one_sec016(self):
