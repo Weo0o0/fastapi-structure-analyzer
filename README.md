@@ -50,7 +50,7 @@ python devtools/run_studio.py samples/mini-library --no-browser --legacy
 |---|---|
 | API 심층 | 인증·인가 매트릭스 · 미들웨어 & API 계약서 · 실시간 DB & SQL · 외부·업로드·테스트 · 테스트 지도 · 환경변수 흐름 |
 | 에러 | 에러 · 로그 수준별 · 로깅 설정 |
-| 진단 | 진단 결과 · 진단·조치 결과표 |
+| 진단 | 진단 결과 · 규칙 도감 · 진단·조치 결과표 |
 
 ## 4. 기능 일람
 
@@ -62,10 +62,11 @@ python devtools/run_studio.py samples/mini-library --no-browser --legacy
 | 로그 수준별·로깅 설정 | 에러 모달 | P28 | 로그 이벤트와 정적 로깅 설정을 살펴봅니다. |
 | KISA형 보안 진단 | 진단 | P29–P35 | 보안 규칙으로 코드 패턴을 표시합니다. |
 | TOCTOU 진단 | 진단 | P36 | 확인 후 변경·추가하는 경쟁 조건 후보를 표시합니다. |
+| 인증 요약·상태 코드 위치 | API 심층 | P5·P16–P17 | API별 접근 수준을 한 줄로 보여 주고, 상태 코드가 나온 파일과 줄로 이동합니다. |
 | 진단·조치 결과표 | 진단 | P37–P39 | JSON·CSV·Markdown으로 결과를 확인·내보냅니다. |
-| 규칙 점검 | 진단 / API 심층 | P23–P39 | 현재 25개 진단 규칙과 별도 ENV·LOG·TST 점검을 제공합니다. |
+| 규칙 도감 | 진단 | P23–P39 | 40개 규칙의 설명과 한계를 화면과 `/api/rules`에서 확인합니다. 의심 결과에는 괜찮을 수도 있는 이유가 함께 표시됩니다. |
 
-현재 OpenAPI에는 API 작업(operation) 26개가 있습니다. 전체 경로는 [기능 상세](docs/features.md#api-목록)에 정리되어 있습니다.
+현재 OpenAPI에는 API 작업(operation) 27개가 있습니다. 전체 경로는 [기능 상세](docs/features.md#api-목록)에 정리되어 있습니다.
 
 ## 5. 진단 규칙
 
@@ -91,11 +92,11 @@ python devtools/run_studio.py samples/mini-library --no-browser --legacy
 | TOC-001 | 확인 후 수량 변경 경쟁 조건 | HIGH/MEDIUM | P36 | 의심 |
 | TOC-002 | 확인 후 행 추가 경쟁 조건 | HIGH/MEDIUM | P36 | 의심 |
 | DES-001 | 응답 스키마 미지정 | HIGH | — | 의심 |
-| DES-002 | 요청 본문 스키마 누락 | MEDIUM | — | 의심 |
+| DES-002 | raw dict/Any 입력 스키마 후보 | MEDIUM | — | 의심 |
 | DES-003 | 목록 API 페이지네이션 누락 | LOW | — | 의심 |
 | DB-001 | 반복문 내 DB 조회(N+1) | HIGH | — | 의심 |
 | DB-002 | 관계 조회 eager loading 권고 | LOW | — | 의심 |
-| DB-003 | DB 변경 후 commit 누락 | HIGH | — | 의심 |
+| DB-003 | 트랜잭션 처리 후보 | HIGH | — | 의심 |
 | DB-004 | DB 세션 해제 누락 | HIGH | — | 의심 |
 
 환경·로그·테스트 점검은 진단 점수와 별개입니다.
@@ -140,11 +141,11 @@ curl 'http://127.0.0.1:8765/api/diagnosis_report?format=md&scope=all&download=1'
 
 ## 9. 한계와 의심 표기
 
-패턴 기반 결과는 오탐이 있을 수 있어 사람이 코드를 확인해야 합니다. 보안 taint 추적은 제한된 한 단계 데이터 흐름만 보며, 환경설정 YAML 분석은 지원하는 부분집합만 처리합니다. 테스트 커버리지와 정적 로그 분석도 추정치입니다. TOCTOU 검사만으로 실제 동시성 동작을 증명하지 않습니다.
+패턴 기반 결과는 오탐이 있을 수 있어 사람이 코드를 확인해야 합니다. 의심 결과는 점수에 절반 비중으로 반영하며, 결과의 "괜찮을 수도 있는 이유"를 함께 확인할 수 있습니다. 인증 요약은 정적 분석 결과이고, 상태 코드 항목은 발생 위치 파일과 줄을 가리킵니다. 보안 taint 추적은 제한된 한 단계 데이터 흐름만 보며, 환경설정 YAML 분석은 지원하는 부분집합만 처리합니다. 테스트 커버리지와 정적 로그 분석도 추정치입니다. TOCTOU 검사만으로 실제 동시성 동작을 증명하지 않습니다.
 
 ## 10. 테스트 실행
 
-루트 테스트는 `unittest`로, 각 샘플 기능 테스트는 `pytest`로 실행합니다. 현재 루트 unittest는 304개 통과입니다.
+루트 테스트는 `unittest`로, 각 샘플 기능 테스트는 `pytest`로 실행합니다. 현재 루트 unittest는 336개입니다.
 
 ### `--pipe` 실시간 에러 점멸
 
@@ -187,6 +188,7 @@ python -m unittest discover -s tests
 ## 11. 앞으로 할 일과 라이선스
 
 - **AWS 레슨 P40~P42**(S12): EC2/컨테이너 배포·보안 그룹·IAM·비밀 관리 점검 — 이 도구는 아직 다루지 않습니다.
+- OpenAPI(`openapi.json`) 파일을 올려 분석 결과와 대조하는 기능. 분석 대상 앱을 실행해 문서를 가져오지는 않습니다.
 - SSRF(P31) 탐지, `bandit`·`pip-audit` 결과 연동(P37 — 현재 결과표에는 "직접 실행" 안내만), 안전하지 않은 역직렬화 `yaml.load`·`X-Role` 헤더 신뢰·`/debug/config` 유사 규칙(P38 실습 앱의 패턴), 템플릿 `|safe`·프런트 `innerHTML` 정적 분석.
 - 테인트 분석 2단계 이상, 다중 테이블 불변식·비동기 경쟁 탐지, PostgreSQL에서의 실제 동시성 재현 테스트.
 - YAML 앵커·별칭·여러 줄 flow 컬렉션, Helm/Kubernetes, `logclean`의 대괄호 로그 형식.

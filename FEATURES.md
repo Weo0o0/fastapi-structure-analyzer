@@ -34,8 +34,8 @@
 | # | 기능 | 하는 일 | 모듈 / 함수 | API | 상태 |
 |---|---|---|---|---|---|
 | 14 | 🛡️ 보안·설계·N+1 진단 | 시크릿 하드코딩, 약한 기본값, SQL 문자열 결합, eval/pickle/shell=True, CORS, response_model 누락, 페이지네이션, N+1, 세션 누수 → 점수·등급 | `audit_engine.run_audit` | `GET /api/audit` | 🔧 (페이지네이션 오탐 수정) |
-| 15 | 🔐 인증·인가 매트릭스 | API별 공개 / 401 / 403 등급, 인증 없는 쓰기 API 경고 | `auth_matrix.analyze_auth_matrix` | `GET /api/auth_matrix` | ✅ |
-| 16 | 📜 미들웨어 & API 계약서 | 요청 파이프라인(미들웨어·예외 처리기) + API별 입력·응답·상태코드 | `contract_engine.analyze_contracts_and_pipeline` | `GET /api/contracts` | 🔧 (기본 성공 코드 201/204 오표기 수정) |
+| 15 | 🔐 인증·인가 매트릭스 | API별 공개 / 401 / 403 등급, 접근 요약, 인증 없는 쓰기 API 경고 | `auth_matrix.analyze_auth_matrix` | `GET /api/auth_matrix` | ✅ |
+| 16 | 📜 미들웨어 & API 계약서 | 요청 파이프라인 + API별 입력·응답·상태 코드와 발생 파일·줄 | `contract_engine.analyze_contracts_and_pipeline` | `GET /api/contracts` | ✅ |
 | 17 | 🗄️ 실시간 DB & SQL | 프로젝트 안 SQLite 테이블·행 미리보기(민감 컬럼 마스킹), logs/의 SQL | `db_diff.inspect_db_overview` | `GET /api/db_overview` | ✅ |
 | 18 | 🌐 외부·업로드·테스트 | 외부 HTTP 호출, BackgroundTasks, 업로드 처리, 테스트 커버리지 | `outbound_coverage.analyze_outbound_and_coverage` | `GET /api/outbound` | ⚠️ 커버리지는 테스트 코드 안 URL 문자열 매칭 기반(추정치) |
 | 19 | 🕰️ DB 이력 (Alembic) | 리비전 타임라인 + 모델과 마이그레이션 불일치(drift) | `alembic_tracker.track_alembic` | `GET /api/alembic` | 🔧 (가짜 `base` drift 제거) |
@@ -86,4 +86,10 @@
 | 취약점 학습 샘플 | `samples/vuln-demo/` · 별도 API 없음 | P29–P36 | ⚠️ 의도적으로 취약하며 로컬 학습 전용 |
 | 문서 정합성 검사 | `tests/test_docs_consistency.py` | — | ✅ OpenAPI·규칙 ID·링크·Mermaid 검사 |
 
-이 표의 규칙 수는 `audit_engine.RULE_META`에서 확인하며, ENV·LOG·TST 점검은 진단 점수와 별개입니다.
+| 규칙 도감 | `rule_catalog.py` · `GET /api/rules` | P23–P39 | ✅ 정본의 40개 규칙과 한계를 조회하고 진단 결과의 해당 항목으로 이동 |
+
+규칙 도감에는 의심 항목이 괜찮을 수도 있는 이유가 표시됩니다. 의심 결과는 점수에 절반 비중으로 반영하며, ENV·LOG·TST 점검은 진단 점수와 별개입니다.
+
+## 8. 백로그
+
+- OpenAPI(`openapi.json`) 파일을 업로드해 분석 결과와 대조하는 기능. 분석 대상 앱을 실행해 파일을 가져오지는 않습니다.

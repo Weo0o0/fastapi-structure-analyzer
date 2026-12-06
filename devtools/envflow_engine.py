@@ -602,9 +602,15 @@ def _strings(obj: Any):
 
 
 def _finding(id_: str, sev: str, title: str, file: str, line: int, variable: str | None, service: str | None,
-             what: str, why: str, fix: str, lesson: str) -> dict[str, Any]:
-    return {"id": id_, "suspected": True, "severity": sev, "title": title, "file": file, "line": line,
-            "variable": variable, "service": service, "what": what, "why": why, "fix": fix, "lesson": lesson}
+             what: str, why: str, fix: str | None = None, lesson: str | None = None) -> dict[str, Any]:
+    import rule_catalog
+    return {
+        "id": id_, "suspected": True, "severity": sev, "title": title, "file": file, "line": line,
+        "variable": variable, "service": service, "what": what, "why": why,
+        "fix": fix if fix is not None else rule_catalog.get_fix(id_),
+        "lesson": lesson if lesson is not None else rule_catalog.get_lesson(id_),
+        "caveat": rule_catalog.get_caveat(id_),
+    }
 
 
 _LOCALHOST_WHAT = (
@@ -703,8 +709,7 @@ def _analyze(root: Path, codemap: Any, warnings: list[str]) -> dict[str, Any]:
             findings.append(_finding(
                 "ENV-006", "MEDIUM", "Dockerfile CMD가 컨테이너 밖에서 안 열릴 수 있음(의심)", rel, d["cmd_line"] or 0, None, None,
                 "uvicorn 이 127.0.0.1 에서만 요청을 받습니다(--host 를 안 쓴 경우 기본값도 127.0.0.1).",
-                "컨테이너 안의 127.0.0.1 은 컨테이너 자기 자신이라 밖(내 컴퓨터)에서 접속할 수 없습니다.",
-                "CMD 에 --host 0.0.0.0 을 쓰고, 내 컴퓨터에 열리는 범위는 compose ports 의 127.0.0.1:8000:8000 으로 제한하세요.", "P26"))
+                "컨테이너 안의 127.0.0.1 은 컨테이너 자기 자신이라 밖(내 컴퓨터)에서 접속할 수 없습니다."))
 
     # 3) compose / 워크플로 (간이 YAML)
     parsed_yaml: dict[str, Any] = {}
@@ -747,8 +752,7 @@ def _analyze(root: Path, codemap: Any, warnings: list[str]) -> dict[str, Any]:
                 "ENV-001", "LOW" if fake else "HIGH", "비밀값이 파일에 그대로 적힘(의심)", d["file"], d["line"], d["name"], d["service"],
                 "비밀번호·키 같은 값이 설정 파일에 그대로 적혀 있습니다.",
                 "파일이 저장소에 올라가면 누구나 값을 볼 수 있고, 한 번 올라간 값은 기록에서 지우기 어렵습니다."
-                + (" FAKE 값(학습용)이라 실제 위험은 없지만 패턴은 같습니다." if fake else ""),
-                "값은 .env(저장소 제외)나 CI secrets 에 두고, 설정 파일에서는 ${POSTGRES_PASSWORD} 처럼 이름으로 참조하세요.", "P26"))
+                + (" FAKE 값(학습용)이라 실제 위험은 없지만 패턴은 같습니다." if fake else "")))
 
     # 4) 코드 읽기
     reads = _read_code_env(root, codemap, warnings)
@@ -762,7 +766,7 @@ def _analyze(root: Path, codemap: Any, warnings: list[str]) -> dict[str, Any]:
                 "ENV-003", "MEDIUM", "코드가 필수로 읽는 변수가 어디에도 정의되지 않음", r["file"], r["line"], r["name"], None,
                 f"코드({r['file']}:{r['line']})가 {r['name']} 를 꼭 필요로 하는데 Dockerfile·compose·워크플로·.env 어디에도 정의되어 있지 않습니다.",
                 "컨테이너나 CI 에서 실행하면 값이 없어 KeyError 로 시작하지 못하거나 None 으로 동작할 수 있습니다.",
-                f"compose 의 environment 또는 .env.example 에 {r['name']} 를 추가하세요.", "P26"))
+                f"compose 의 environment 또는 .env.example 에 {r['name']} 를 추가하세요."))
 
     # ENV-004 (compose 서비스 중 build 가 있는 것 = 우리 앱)
     for s in services:
@@ -773,8 +777,7 @@ def _analyze(root: Path, codemap: Any, warnings: list[str]) -> dict[str, Any]:
                 findings.append(_finding(
                     "ENV-004", "LOW", "설정에 넣은 변수를 코드가 읽지 않음(이름 오타 의심)", s["file"], line, name.upper(), s["name"],
                     f"compose 서비스 {s['name']} 의 environment 에 넣은 {name.upper()} 를 앱 코드가 어디서도 읽지 않습니다.",
-                    "변수 이름 철자가 코드와 달라서 설정이 적용되지 않을 수 있습니다(의심).",
-                    "코드의 os.getenv(...) 이름과 철자를 맞추거나, 쓰지 않는 변수라면 지우세요.", "P27"))
+                    "변수 이름 철자가 코드와 달라서 설정이 적용되지 않을 수 있습니다(의심)."))
 
     findings.sort(key=lambda f: (f["id"], f["file"], f["line"]))
 
@@ -898,8 +901,7 @@ def _compose(rel: str, data: dict[str, Any], add: Any, services_out: list[dict[s
             if host in LOCAL_HOSTS and not (port in own) and (_DB_SCHEME_RE.match(scheme) or port in others):
                 findings.append(_finding(
                     "ENV-002", "MEDIUM", "컨테이너 안에서 localhost로 다른 서비스에 접속(의심)", rel, line, name.upper(), sname,
-                    _LOCALHOST_WHAT, "컨테이너가 자기 자신에게 접속하려 해서 연결이 거절됩니다.",
-                    "호스트 부분을 서비스 이름으로 바꾸세요(예: @db:5432). 포트는 ports 의 오른쪽(컨테이너) 값입니다.", "P27"))
+                    _LOCALHOST_WHAT, "컨테이너가 자기 자신에게 접속하려 해서 연결이 거절됩니다."))
             target = infos.get(host)
             if target and port and any(p["host"] == port and p["container"] != port for p in target["ports"]):
                 cport = next(p["container"] for p in target["ports"] if p["host"] == port)
@@ -907,14 +909,13 @@ def _compose(rel: str, data: dict[str, Any], add: Any, services_out: list[dict[s
                     "ENV-005", "MEDIUM", "컨테이너끼리 부를 때 호스트 공개 포트를 씀(의심)", rel, line, name.upper(), sname,
                     f"컨테이너끼리 접속하는 주소가 {host} 서비스의 호스트 공개 포트({port})를 쓰고 있습니다.",
                     f"컨테이너 사이에서는 서비스의 컨테이너 포트({cport})를 써야 해서 연결이 안 될 수 있습니다.",
-                    f"@{host}:{port} 를 @{host}:{cport} 로 바꾸세요. 호스트 포트는 내 컴퓨터에서 접속할 때만 씁니다.", "P27"))
+                    f"@{host}:{port} 를 @{host}:{cport} 로 바꾸세요. 호스트 포트는 내 컴퓨터에서 접속할 때만 씁니다."))
         for d in s["_deps"]:
             if d["condition"] != "service_healthy":
                 findings.append(_finding(
                     "ENV-007", "LOW", "depends_on이 준비 완료까지는 기다리지 않음", rel, d["_line"], None, sname,
                     "depends_on 은 컨테이너를 켜는 순서만 정하고, 상대가 준비될 때까지는 기다리지 않습니다.",
-                    f"{d['service']} 가 아직 준비되지 않았는데 {sname} 가 접속하면 실패할 수 있습니다.",
-                    "상대 서비스에 healthcheck 를 두고 depends_on 에 condition: service_healthy 를 쓰세요.", "P27"))
+                    f"{d['service']} 가 아직 준비되지 않았는데 {sname} 가 접속하면 실패할 수 있습니다."))
 
 
 def _workflow(rel: str, data: dict[str, Any], add: Any, workflows_out: list[dict[str, Any]], findings: list[dict[str, Any]]) -> None:
@@ -951,5 +952,5 @@ def _workflow(rel: str, data: dict[str, Any], add: Any, workflows_out: list[dict
                     findings.append(_finding(
                         "ENV-002", "MEDIUM", "컨테이너 안에서 localhost로 다른 서비스에 접속(의심)", rel, line, name.upper(), jid,
                         _LOCALHOST_WHAT, "컨테이너 잡 안의 localhost 는 그 잡 컨테이너 자신이라 서비스 컨테이너에 닿지 않습니다.",
-                        "services 에 적은 서비스 이름(예: postgres)을 호스트로 쓰세요.", "P27"))
+                        "services 에 적은 서비스 이름(예: postgres)을 호스트로 쓰세요."))
     workflows_out.append({"file": rel, "name": data.get("name") if isinstance(data.get("name"), str) else Path(rel).stem, "triggers": triggers, "jobs": jobs_out})
