@@ -653,5 +653,123 @@ if (!/없음/.test(list.innerHTML)) process.exit(6);
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 
+class UiPolishDeepTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.studio_css = (REPO / "devtools/frontend/css/studio.css").read_text(encoding="utf-8")
+        cls.studio_js = (REPO / "devtools/frontend/js/studio.js").read_text(encoding="utf-8")
+        cls.xray_css = (REPO / "devtools/frontend/css/xray.css").read_text(encoding="utf-8")
+        cls.xray_js = (REPO / "devtools/frontend/js/xray.js").read_text(encoding="utf-8")
+
+    def test_auth_badges_and_pipe_box_drop_neon_and_3px_top_border(self):
+        for sel in (".auth-AUTH_REQUIRED", ".auth-RBAC_OR_OWNER"):
+            rule = self.studio_css.split(sel, 1)[1].split("}", 1)[0]
+            self.assertNotIn("#ffd600", rule)
+            self.assertNotIn("#e040fb", rule)
+            self.assertIn("transparent", rule)
+        pipe_rule = self.studio_css.split(".pipe-box", 1)[1].split("}", 1)[0]
+        self.assertNotIn("border-top: 3px", pipe_rule)
+        self.assertNotIn("#101723", pipe_rule)
+        self.assertIn("border-radius: 6px", pipe_rule)
+
+    def test_studio_css_has_no_neon_hex_and_ui_polish_blocks_have_no_hex(self):
+        for bad in ("#00e676", "#ffd600", "#ff5252", "#69f0ae", "#ffd180", "#e040fb"):
+            self.assertNotIn(bad, self.studio_css)
+        for name, css in (("studio.css", self.studio_css), ("xray.css", self.xray_css)):
+            blocks = re.findall(r"/\* ui-polish:start \*/(.*?)/\* ui-polish:end \*/", css, re.S)
+            self.assertTrue(blocks, name)
+            self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", "\n".join(blocks)), name)
+
+    def test_access_summary_toggle_and_contract_status_jump_preserved(self):
+        helper = self.studio_js.split("function accessSummary(", 1)[1].split("function copyStudioText(", 1)[0]
+        self.assertIn('data-jump="${esc(file)}" data-line="${line}"', helper)
+        self.assertIn('data-access-toggle="1"', helper)
+        self.assertIn("더 보기", helper)
+        self.assertNotIn("title=", helper)
+        contract = self.studio_js.split('if (DEEP_TAB === "contract")', 1)[1].split('if (DEEP_TAB === "db")', 1)[0]
+        self.assertIn('data-jump="${esc(sc.file)}" data-line="${Number(sc.line) || 1}"', contract)
+        self.assertIn('<details class="disclose"', contract)
+
+    def test_testmap_and_outbound_drop_chip_soup_and_neon_coverage(self):
+        testmap = self.studio_js.split("function renderTestMap(", 1)[1].split("function renderEnvFlow(", 1)[0]
+        ep_block = testmap.split("(ep.tests || []).map(", 1)[1].split("엔드포인트", 1)[0]
+        self.assertNotIn("mini-chip", ep_block)
+        self.assertIn("testmap-via", ep_block)
+        outbound = self.studio_js.split('if (DEEP_TAB === "outbound")', 1)[1].split("function renderTestMap(", 1)[0]
+        self.assertNotIn("#69f0ae", outbound)
+        self.assertNotIn("#ffd180", outbound)
+        self.assertIn('<details class="disclose"', outbound)
+        self.assertIn('class="testmap-row', outbound)
+        self.assertNotIn("⬜", outbound)
+
+    def test_db_envflow_sandbox_and_logs_use_disclose_and_empty_state(self):
+        db_tab = self.studio_js.split('if (DEEP_TAB === "db")', 1)[1].split('if (DEEP_TAB === "outbound")', 1)[0]
+        self.assertIn('<details class="disclose"', db_tab)
+        self.assertIn('class="empty-state"', db_tab)
+        envflow = self.studio_js.split("function renderEnvFlow(", 1)[1].split("/* ================== API 추적", 1)[0]
+        self.assertIn("renderClipText(", envflow)
+        self.assertIn('class="empty-state"', envflow)
+        sandbox = self.studio_js.split("async function loadSandboxSpec(", 1)[1].split("/* ================== DB 변경 이력", 1)[0]
+        self.assertIn('class="empty-state"', sandbox)
+        self.assertNotIn("#00e676", sandbox)
+        self.assertNotIn("#69f0ae", sandbox)
+        logs = self.studio_js.split("function renderLiveLogs()", 1)[1].split("function renderLiveLogConfig()", 1)[0]
+        self.assertIn('class="empty-state"', logs)
+        self.assertIn('<pre class="mini-pre mono"', logs)
+
+    def test_no_circled_numbers_or_decorative_symbols_in_js(self):
+        for name, js in (("studio.js", self.studio_js), ("xray.js", self.xray_js)):
+            self.assertIsNone(re.search(r"[\u2460-\u2473↻📂]", js), name)
+
+    def test_xray_tabs_orm_empty_text_tokens_and_tree_active_ring(self):
+        for label in ("실행 순서", "값이 바뀌는 과정", "한 줄씩 읽기", "DB 질문으로 번역", "이 함수가 부르는 함수"):
+            self.assertIn(label, self.xray_js)
+        sql_block = self.xray_js.split('if (XRAY_TAB === "sql")', 1)[1].split('if (XRAY_TAB === "relay")', 1)[0]
+        self.assertNotIn("⑤", sql_block)
+        self.assertNotIn("#8dffbe", self.xray_js)
+        self.assertNotIn("#101723", self.xray_js)
+        self.assertNotIn("#101723", self.xray_css)
+        self.assertIn(".flow-dot", self.xray_css)
+        self.assertIn("flow-dot", self.xray_js)
+        active_rule = self.xray_css.split(".tree-file-row.active", 1)[1].split("}", 1)[0]
+        self.assertNotIn("rgba(0, 229, 255", active_rule)
+        self.assertIn("outline: 2px solid var(--accent)", active_rule)
+        meta_rule = self.xray_css.split(".tree-meta-tag", 1)[1].split("}", 1)[0]
+        self.assertNotIn("#8beeff", meta_rule)
+        self.assertIn("var(--muted)", meta_rule)
+
+    def test_onclick_esc_count_does_not_increase(self):
+        limits = {"map.js": 10, "studio.js": 20, "xray.js": 8}
+        for name, limit in limits.items():
+            text = (REPO / "devtools/frontend/js" / name).read_text(encoding="utf-8")
+            got = len([ln for ln in text.splitlines() if re.search(r"onclick=.*esc\(", ln)])
+            self.assertLessEqual(got, limit, name)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_access_summary_and_clip_text_render_separate_expand_toggle(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const accFn = source.slice(source.indexOf('function accessSummary('), source.indexOf('function copyStudioText('));
+const clipFn = source.slice(source.indexOf('function renderClipText('), source.indexOf('document.addEventListener("click", (e) => {\n  const accessBtn'));
+const ctx = {
+  esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); },
+};
+vm.runInNewContext(accFn + '\n' + clipFn, ctx);
+const shortHtml = ctx.accessSummary({ access_summary: '누구나 호출할 수 있습니다' });
+if (shortHtml.includes('data-access-toggle')) process.exit(1);
+const longHtml = ctx.accessSummary({
+  access_summary: '로그인한 소유자 또는 관리자만 호출할 수 있습니다 · 권한 검사는 check_owner에서 합니다 · 실패하면 403',
+  access_file: 'app/deps.py',
+  access_line: 12,
+});
+if (!longHtml.includes('data-jump="app/deps.py" data-line="12"') || !longHtml.includes('data-access-toggle="1"')) process.exit(2);
+const clipHtml = ctx.renderClipText('postgresql+asyncpg://user:pass@db.internal:5432/very_long_database_name_example');
+if (!clipHtml.includes('data-clip-toggle="1"') || !clipHtml.includes('env-clip')) process.exit(3);
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/studio.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
