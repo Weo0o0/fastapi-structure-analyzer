@@ -16,6 +16,7 @@ if str(DEVTOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(DEVTOOLS_DIR))
 
 from project_root import ensure_import_paths
+from auth_status import SourceIndex, status_code
 
 HTTP_STATUS_TEXT = {
     200: "OK (조회/처리 성공)",
@@ -42,10 +43,7 @@ def _u(node: ast.AST | None, codemap_mod: Any) -> str:
 
 
 def _parse_status_code_expr(expr: str) -> int | None:
-    if not expr:
-        return None
-    m = re.search(r"\b([1-5]\d{2})\b", expr)
-    return int(m.group(1)) if m else None
+    return status_code(expr)
 
 
 def _extract_error_raises(node: ast.AST, codemap_mod: Any) -> list[dict[str, Any]]:
@@ -84,6 +82,9 @@ def analyze_contracts_and_pipeline(root: Path) -> dict[str, Any]:
     import codemap
 
     proj = codemap.scan_project(root)
+    source_index = SourceIndex(root, proj["files"], codemap)
+    from auth_matrix import analyze_auth_matrix
+    access_by_id = {e["id"]: e for e in analyze_auth_matrix(root)["endpoints"]}
     schema_names = {sc["name"] for f in proj["files"] for sc in f["schemas"]}
 
     middlewares: list[dict[str, Any]] = []
@@ -93,6 +94,7 @@ def analyze_contracts_and_pipeline(root: Path) -> dict[str, Any]:
 
     file_trees: dict[str, tuple[ast.Module | None, list[str]]] = {}
     func_raises_map: dict[str, list[dict[str, Any]]] = {}
+    response_maps: dict[str, dict[str, ast.AST]] = {}
 
     # 1차 패스: 미들웨어 · 전역 예외 처리기 · Lifespan · 보조 함수 예외 수집
     for f in proj["files"]:
@@ -108,6 +110,13 @@ def analyze_contracts_and_pipeline(root: Path) -> dict[str, Any]:
             file_trees[rel] = (None, lines)
             continue
         file_trees[rel] = (tree, lines)
+        response_maps[rel] = {}
+        for top in tree.body:
+            if isinstance(top, (ast.Assign, ast.AnnAssign)) and isinstance(top.value, ast.Dict):
+                targets = top.targets if isinstance(top, ast.Assign) else [top.target]
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        response_maps[rel][target.id] = top.value
 
         for node in ast.walk(tree):
             if isinstance(node, ast.Call):
@@ -244,6 +253,9 @@ def analyze_contracts_and_pipeline(root: Path) -> dict[str, Any]:
                             deprecated = True
                         elif kw.arg == "tags" and isinstance(kw.value, (ast.List, ast.Tuple)):
                             tags = [str(e.value) for e in kw.value.elts if isinstance(e, ast.Constant)]
+            success_line = next((d.lineno for d in fn_node.decorator_list if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr.lower() == ep["method"].lower()), fn_node.lineno)
+        else:
+            success_line = ep["line"]
 
         success_code = explicit_success or default_success
 
@@ -258,7 +270,34 @@ def analyze_contracts_and_pipeline(root: Path) -> dict[str, Any]:
             combined = f"{ptype} {pdef}"
             item = {"name": pname, "type": ptype, "default": pdef, "required": not bool(pdef) and "None" not in ptype and "Optional" not in ptype}
 
-            if "Depends(" in combined or "Security(" in combined:
+            alias_info = source_index.annotation_info(rel, ptype)
+            if alias_info:
+                alias_rel, dep_name, base_type, _ = alias_info
+                if base_type in {name for file, name in source_index.classes if file == alias_rel}:
+                    dep_class = source_index.classes[(alias_rel, base_type)]
+                    query_fields: list[tuple[str, str, ast.AST]] = []
+                    for field in dep_class.body:
+                        if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name) and isinstance(field.value, ast.Call) and source_index.text(field.value.func).split(".")[-1] == "Query":
+                            query_fields.append((field.target.id, source_index.text(field.annotation), field.value))
+                        elif isinstance(field, (ast.FunctionDef, ast.AsyncFunctionDef)) and field.name == "__init__":
+                            args = field.args.args[1:]
+                            defaults = field.args.defaults
+                            offset = len(args) - len(defaults)
+                            for i, arg in enumerate(args):
+                                default = defaults[i - offset] if i >= offset else None
+                                if isinstance(default, ast.Call) and source_index.text(default.func).split(".")[-1] == "Query":
+                                    query_fields.append((arg.arg, source_index.text(arg.annotation), default))
+                    for name, query_type, query_default in query_fields:
+                        inputs["query"].append({"name": name, "type": query_type, "default": source_index.text(query_default), "required": False})
+                    continue
+                inputs["depends"].append(item)
+                continue
+            if ptype in ("Request", "Response", "BackgroundTasks"):
+                continue
+
+            if "OAuth2PasswordRequestForm" in combined:
+                inputs["form"].append(item)
+            elif "Depends(" in combined or "Security(" in combined:
                 inputs["depends"].append(item)
             elif "UploadFile" in combined or "File(" in combined:
                 inputs["file"].append(item)
@@ -268,6 +307,8 @@ def analyze_contracts_and_pipeline(root: Path) -> dict[str, Any]:
                 inputs["cookie"].append(item)
             elif "Form(" in combined or "OAuth2PasswordRequestForm" in combined:
                 inputs["form"].append(item)
+            elif "Query(" in combined:
+                inputs["query"].append(item)
             elif pname in path_vars:
                 inputs["path"].append(item)
             elif ptype in schema_names or "Body(" in combined or (ptype and ptype[0].isupper() and ptype not in ("Optional", "List", "Dict", "Any", "Request", "Response", "BackgroundTasks")):
@@ -287,9 +328,37 @@ def analyze_contracts_and_pipeline(root: Path) -> dict[str, Any]:
 
         # 응답 형식 · 쿠키 설정 · 발생 가능 상태코드 수집
         status_list: list[dict[str, Any]] = [
-            {"code": success_code, "kind": "success", "desc": HTTP_STATUS_TEXT.get(success_code, "성공 응답")}
+            {"code": success_code, "kind": "success", "desc": HTTP_STATUS_TEXT.get(success_code, "성공 응답"), "file": rel, "line": success_line}
         ]
         seen_codes = {success_code}
+        if fn_node is not None:
+            for dec in fn_node.decorator_list:
+                if not isinstance(dec, ast.Call):
+                    continue
+                for kw in dec.keywords:
+                    if kw.arg != "responses":
+                        continue
+                    pending = [kw.value]
+                    visited_maps: set[str] = set()
+                    while pending:
+                        expr = pending.pop()
+                        if isinstance(expr, ast.Name) and expr.id in response_maps.get(rel, {}) and expr.id not in visited_maps:
+                            visited_maps.add(expr.id)
+                            pending.append(response_maps[rel][expr.id])
+                        elif isinstance(expr, ast.Dict):
+                            for key, val in zip(expr.keys, expr.values):
+                                if key is None:
+                                    pending.append(val)
+                                    continue
+                                code = _parse_status_code_expr(_u(key, codemap))
+                                if code and code not in seen_codes:
+                                    seen_codes.add(code)
+                                    desc = HTTP_STATUS_TEXT.get(code, f"HTTP {code}")
+                                    if isinstance(val, ast.Dict):
+                                        for dk, dv in zip(val.keys, val.values):
+                                            if _u(dk, codemap).strip("'\"") == "description" and isinstance(dv, ast.Constant):
+                                                desc = str(dv.value)
+                                    status_list.append({"code": code, "kind": "error", "desc": desc, "file": rel, "line": dec.lineno})
         response_kind = "JSON"
         cookie_ops: list[str] = []
 
@@ -305,11 +374,36 @@ def analyze_contracts_and_pipeline(root: Path) -> dict[str, Any]:
                 cookie_ops.append("응답 쿠키 삭제 (delete_cookie)")
 
             all_raises = list(_extract_error_raises(fn_node, codemap))
+            all_raises = [{**r, "file": rel} for r in all_raises]
+            for called_rel, called in source_index.called_functions(rel, fn_node):
+                all_raises.extend({**r, "file": called_rel} for r in _extract_error_raises(called, codemap))
             for sub in ast.walk(fn_node):
-                if isinstance(sub, ast.Call):
-                    cname = _u(sub.func, codemap).split(".")[-1]
-                    if cname in func_raises_map and cname != ep["func_name"]:
-                        all_raises.extend(func_raises_map[cname])
+                if isinstance(sub, ast.Call) and _u(sub.func, codemap).split(".")[-1] in ("JSONResponse", "RedirectResponse"):
+                    sc = next((_parse_status_code_expr(_u(k.value, codemap)) for k in sub.keywords if k.arg == "status_code"), None)
+                    if sc:
+                        all_raises.append({"code": sc, "detail": HTTP_STATUS_TEXT.get(sc, "응답"), "line": sub.lineno, "file": rel})
+
+            dep_queue = [(rel, name) for name in source_index.dependency_names(fn_node.args, rel)]
+            access = access_by_id.get(ep["id"], {})
+            if access.get("access_file") and access.get("access_line"):
+                access_fn = next(((file, name) for (file, name), n in source_index.funcs.items() if file == access["access_file"] and n.lineno == access["access_line"]), None)
+                if access_fn:
+                    dep_queue.append(access_fn)
+            visited_deps: set[tuple[str, str]] = set()
+            while dep_queue:
+                from_rel, dep_name = dep_queue.pop()
+                dep_rel, dep_symbol = source_index.resolve(from_rel, dep_name)
+                dep_fn = source_index.funcs.get((dep_rel, dep_symbol))
+                if dep_fn is None:
+                    matches = [(file, name) for (file, name) in source_index.funcs if name == dep_name]
+                    if len(matches) == 1:
+                        dep_rel, dep_symbol = matches[0]
+                        dep_fn = source_index.funcs[(dep_rel, dep_symbol)]
+                if dep_fn is None or (dep_rel, dep_symbol) in visited_deps:
+                    continue
+                visited_deps.add((dep_rel, dep_symbol))
+                all_raises.extend({**r, "file": dep_rel} for r in _extract_error_raises(dep_fn, codemap))
+                dep_queue.extend((dep_rel, name) for name in source_index.dependency_names(dep_fn.args, dep_rel))
 
             for r in all_raises:
                 sc = r["code"]
@@ -319,18 +413,24 @@ def analyze_contracts_and_pipeline(root: Path) -> dict[str, Any]:
                         "code": sc,
                         "kind": "error",
                         "desc": r["detail"] or HTTP_STATUS_TEXT.get(sc, f"HTTP {sc} 오류"),
+                        "file": r.get("file", rel), "line": r["line"],
                     })
+                elif sc and sc in seen_codes:
+                    existing = next((item for item in status_list if item["code"] == sc and item["kind"] == "error"), None)
+                    if existing and r.get("file"):
+                        existing.update({"file": r["file"], "line": r["line"]})
                 elif sc == 0 and r["exc"]:
                     handled = "전역 처리기 변환" if r["exc"] in exc_handler_names else "예외 발생"
                     status_list.append({
                         "code": 0,
                         "kind": "custom_exc",
-                        "desc": f"{r['exc']} ({handled})",
+                        "desc": f"{r['exc']} ({handled})", "file": r.get("file", rel), "line": r.get("line", fn_node.lineno),
                     })
 
         # 입력 검증 대상이 있으면 FastAPI 자동 422 추가
-        if any(inputs[k] for k in ("path", "query", "body", "header", "cookie", "form", "file")) and 422 not in seen_codes:
-            status_list.append({"code": 422, "kind": "validation", "desc": HTTP_STATUS_TEXT[422]})
+        has_validated_path = any(p["type"] not in ("str", "string") for p in inputs["path"])
+        if (has_validated_path or any(inputs[k] for k in ("query", "body", "header", "cookie", "form", "file"))) and 422 not in seen_codes:
+            status_list.append({"code": 422, "kind": "validation", "desc": HTTP_STATUS_TEXT[422], "file": None, "line": None})
 
         status_list.sort(key=lambda x: (0 if x["kind"] == "success" else 1, x["code"] or 999))
 
@@ -346,6 +446,9 @@ def analyze_contracts_and_pipeline(root: Path) -> dict[str, Any]:
             "deprecated": deprecated,
             "content_type": content_type,
             "response_model": ep["response"],
+            "access_summary": access_by_id.get(ep["id"], {}).get("access_summary", "누구나 호출할 수 있습니다"),
+            "access_file": access_by_id.get(ep["id"], {}).get("access_file"),
+            "access_line": access_by_id.get(ep["id"], {}).get("access_line"),
             "response_kind": response_kind,
             "cookie_ops": cookie_ops,
             "inputs": inputs,

@@ -16,6 +16,7 @@ if str(DEVTOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(DEVTOOLS_DIR))
 
 from project_root import ensure_import_paths
+from auth_status import SourceIndex, status_code
 
 AUTH_DEP_RE = re.compile(r"(auth|user|token|jwt|login|session|bearer|verify|cred|member|account|me\b)", re.I)
 ROLE_DEP_RE = re.compile(r"(admin|role|perm|staff|super|owner|scope|guard|require_|check_.*role)", re.I)
@@ -41,23 +42,10 @@ def _extract_status_codes(node: ast.AST, codemap_mod: Any) -> set[int]:
                     if kw.arg in ("status_code", "code"):
                         raw_vals.append(_u(kw.value, codemap_mod))
                 for rv in raw_vals:
-                    m = re.search(r"\b([1-5]\d{2})\b", rv)
-                    if m:
-                        codes.add(int(m.group(1)))
+                    code = status_code(rv)
+                    if code is not None:
+                        codes.add(code)
     return codes
-
-
-def _extract_depends_names(node: ast.AST, codemap_mod: Any) -> list[str]:
-    deps: list[str] = []
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Call):
-            fn_short = _u(sub.func, codemap_mod).split(".")[-1]
-            if fn_short in ("Depends", "Security") and sub.args:
-                dep_expr = _u(sub.args[0], codemap_mod)
-                dep_name = dep_expr.split("(")[0].split(".")[-1]
-                if dep_name and dep_name not in deps:
-                    deps.append(dep_name)
-    return deps
 
 
 def _detect_security_stack(root: Path, proj: dict[str, Any]) -> dict[str, Any]:
@@ -104,6 +92,7 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
     import codemap
 
     proj = codemap.scan_project(root)
+    source_index = SourceIndex(root, proj["files"], codemap)
     security_stack = _detect_security_stack(root, proj)
 
     # 1) 모든 파일의 함수 AST와 라우터 수준 dependencies 수집
@@ -132,7 +121,7 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
                 if cname == "APIRouter":
                     for kw in node.keywords:
                         if kw.arg == "dependencies":
-                            for d in _extract_depends_names(kw.value, codemap):
+                            for d in source_index.dependency_names(kw.value, rel):
                                 router_level_deps.setdefault(rel, [])
                                 if d not in router_level_deps[rel]:
                                     router_level_deps[rel].append(d)
@@ -141,7 +130,7 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 codes = _extract_status_codes(node, codemap)
-                deps = _extract_depends_names(node.args, codemap)
+                deps = source_index.dependency_names(node.args, rel)
                 fn_src = "\n".join(lines[node.lineno - 1 : getattr(node, "end_lineno", node.lineno)])
                 has_owner_cmp = bool(OWNER_CHECK_RE.search(fn_src)) and bool(re.search(r"(!=|==|\bin\b|\bnot in\b)", fn_src))
                 func_ast_map[node.name] = {
@@ -164,7 +153,7 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
                 inc_deps = []
                 for kw in node.keywords:
                     if kw.arg == "dependencies":
-                        inc_deps.extend(_extract_depends_names(kw.value, codemap))
+                        inc_deps.extend(source_index.dependency_names(kw.value, f["path"]))
                 if inc_deps and node.args:
                     arg0 = _u(node.args[0], codemap).split(".")[0]
                     for target_f in f["internal_imports"]:
@@ -219,10 +208,10 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
         if fn_node is not None:
             # 데코레이터 dependencies=[Depends(...)] + 인자 Depends(...)
             for dec in fn_node.decorator_list:
-                for d in _extract_depends_names(dec, codemap):
+                for d in source_index.dependency_names(dec, rel):
                     if d not in ep_deps:
                         ep_deps.append(d)
-            for d in _extract_depends_names(fn_node.args, codemap):
+            for d in source_index.dependency_names(fn_node.args, rel):
                 if d not in ep_deps:
                     ep_deps.append(d)
 
@@ -230,17 +219,15 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
             fn_src = "\n".join(lines[fn_node.lineno - 1 : getattr(fn_node, "end_lineno", fn_node.lineno)])
             if "OAuth2PasswordRequestForm" in fn_src:
                 uses_oauth_form = True
-            if OWNER_CHECK_RE.search(fn_src) and re.search(r"(!=|==|\bin\b|\bnot in\b)", fn_src):
+            if 403 in ep_codes and OWNER_CHECK_RE.search(fn_src) and re.search(r"(!=|==|\bin\b|\bnot in\b)", fn_src):
                 has_owner_guard = True
 
             # 함수 본문에서 호출하는 서비스/보조 함수의 401/403 및 소유자 체크도 전파
-            for sub in ast.walk(fn_node):
-                if isinstance(sub, ast.Call):
-                    cname = _u(sub.func, codemap).split(".")[-1]
-                    if cname in func_ast_map and cname != ep["func_name"]:
-                        ep_codes |= func_ast_map[cname]["codes"]
-                        if func_ast_map[cname]["has_owner_cmp"]:
-                            has_owner_guard = True
+            for sub_rel, called in source_index.called_functions(rel, fn_node):
+                ep_codes |= _extract_status_codes(called, codemap)
+                called_src = "\n".join(source_index.lines.get(sub_rel, [])[called.lineno - 1:getattr(called, "end_lineno", called.lineno)])
+                if called.name in ("check_can_modify", "check_owner", "check_is_owner") or (403 in _extract_status_codes(called, codemap) and OWNER_CHECK_RE.search(called_src) and re.search(r"(!=|==|\bin\b|\bnot in\b)", called_src)):
+                    has_owner_guard = True
 
         auth_deps: list[str] = []
         role_deps: list[str] = []
@@ -255,18 +242,51 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
             else:
                 other_deps.append(d)
 
-        requires_auth = bool(auth_deps) or (401 in ep_codes)
-        requires_role_or_owner = bool(role_deps) or (403 in ep_codes) or (requires_auth and has_owner_guard)
+        public_entry = bool(PUBLIC_WRITE_OK_RE.search(ep["full_path"]) or PUBLIC_WRITE_OK_RE.search(ep["func_name"]))
+        if public_entry:
+            auth_deps = []
+            role_deps = []
+        requires_auth = not public_entry and (bool(auth_deps) or (401 in ep_codes))
+        requires_role_or_owner = not public_entry and (bool(role_deps) or (403 in ep_codes) or (requires_auth and has_owner_guard))
 
         if requires_role_or_owner:
             level = "RBAC_OR_OWNER"
-            level_label = "🔐 권한·소유자 제한 (403)"
+            level_label = "권한·소유자 제한 (403)"
         elif requires_auth:
             level = "AUTH_REQUIRED"
-            level_label = "🔑 로그인 필수 (401)"
+            level_label = "로그인 필수 (401)"
         else:
             level = "PUBLIC"
-            level_label = "🌐 공개 API"
+            level_label = "공개 API"
+
+        access_name = role_deps[0] if role_deps else (auth_deps[0] if auth_deps else "")
+        access_file = access_line = None
+        if access_name:
+            dep_rel, dep_symbol = source_index.resolve(rel, access_name)
+            dep_fn = source_index.funcs.get((dep_rel, dep_symbol))
+            if dep_fn is None:
+                matches = [(file, fn) for (file, name), fn in source_index.funcs.items() if name == access_name]
+                if len(matches) == 1:
+                    dep_rel, dep_fn = matches[0]
+            if dep_fn:
+                access_file, access_line = dep_rel, dep_fn.lineno
+        if level == "PUBLIC":
+            access_summary = "누구나 호출할 수 있습니다"
+        elif level == "AUTH_REQUIRED":
+            access_summary = f"로그인이 필요합니다 · {access_name or '인증 의존성'}가 토큰을 검사합니다 · 실패하면 401"
+        elif role_deps:
+            access_summary = f"관리자만 호출할 수 있습니다 · {role_deps[0]}가 역할을 검사합니다 · 실패하면 403"
+        else:
+            owner_fn = next((n.name for _, n in source_index.called_functions(rel, fn_node) if n.name in ("check_can_modify", "check_owner", "check_is_owner")), "권한 검사") if fn_node else "권한 검사"
+            access_summary = f"로그인한 소유자 또는 관리자만 호출할 수 있습니다 · 권한 검사는 {owner_fn}에서 합니다 · 실패하면 403"
+            owner_target = source_index.resolve(rel, owner_fn)
+            owner_node = source_index.funcs.get(owner_target)
+            if owner_node is None:
+                matches = [(file, fn) for (file, name), fn in source_index.funcs.items() if name == owner_fn]
+                if len(matches) == 1:
+                    dep_rel, owner_node = matches[0]
+            if owner_node:
+                access_file, access_line = dep_rel, owner_node.lineno
 
         counts[level] += 1
 
@@ -321,6 +341,9 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
             "line": ep["line"],
             "level": level,
             "level_label": level_label,
+            "access_summary": access_summary,
+            "access_file": access_file,
+            "access_line": access_line,
             "auth_deps": auth_deps,
             "role_deps": role_deps,
             "other_deps": other_deps,
