@@ -84,7 +84,7 @@
   .sev-text.sev-HIGH { color: var(--orange); }
   .sev-text.sev-MEDIUM { color: var(--gold); }
   .sev-text.sev-LOW { color: var(--muted); }
-  .finding-card { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 11px 13px; margin-bottom: 10px; }
+  .finding-card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 11px 13px; margin-bottom: 10px; }
   .finding-desc { font-size: 12px; color: var(--muted); margin-top: 4px; line-height: 1.55; }
   .finding-desc b { color: var(--text); font-weight: 600; }
 /* day5:end */
