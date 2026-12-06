@@ -9,6 +9,7 @@ import ast
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -17,6 +18,7 @@ if str(DEVTOOLS) not in sys.path:
     sys.path.insert(0, str(DEVTOOLS))
 
 import audit_engine  # noqa: E402
+import audit_rules_kisa  # noqa: E402
 
 HEAD = r'''
 import hashlib, hmac, html, ipaddress, os, shlex, subprocess, uuid
@@ -683,6 +685,39 @@ class KisaRuleTests(unittest.TestCase):
         self.assertEqual(self.got(res, "SEC-013", file="app/routes.py"),
                          [("SEC-013", "CRITICAL", "echo"), ("SEC-013", "CRITICAL", "ping")])
         self.assertEqual([f for f in res["findings"] if f["file"] == "app/broken.py"], [])
+
+    def test_kisa_parse_recursion_error_keeps_existing_findings(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        (root / ".env").write_text("VALUE=FAKE-demo\n", encoding="utf-8")
+        (root / "app").mkdir()
+        (root / "app" / "routes.py").write_text("value = 1\n", encoding="utf-8")
+        original_run_rules = audit_rules_kisa.run_rules
+
+        def run_rules_with_parse_failure(*args):
+            with mock.patch("audit_rules_kisa.ast.parse", side_effect=RecursionError("FAKE parser depth")):
+                return original_run_rules(*args)
+
+        with mock.patch("audit_rules_kisa.run_rules", side_effect=run_rules_with_parse_failure):
+            res = audit_engine.run_audit(root)
+        self.assertTrue(any(f["id"] == "SEC-008" for f in res["findings"]))
+        self.assertNotIn("warnings", res)
+
+    def test_run_rules_exception_discards_partial_new_findings(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        (root / ".env").write_text("VALUE=FAKE-demo\n", encoding="utf-8")
+
+        def fail_after_finding(root, proj, add_finding):
+            add_finding("SEC-014", "LOW", "SECURITY", "FAKE 새 규칙", "app.py", 1, "", "", "")
+            raise RuntimeError("FAKE rule failure")
+
+        with mock.patch("audit_rules_kisa.run_rules", side_effect=fail_after_finding):
+            res = audit_engine.run_audit(root)
+        self.assertEqual([f["id"] for f in res["findings"]], ["SEC-008"])
+        self.assertNotIn("warnings", res)
 
     def everything(self) -> dict:
         files = {

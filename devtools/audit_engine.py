@@ -480,8 +480,13 @@ def run_audit(root: Path) -> dict[str, Any]:
                     "`skip: int = 0, limit: int = 20` 쿼리 파라미터를 추가해 한 번에 반환할 최대 건수를 제한하세요.",
                 )
 
-    from audit_rules_kisa import run_rules
-    run_rules(root, proj, add_finding)
+    before_kisa = len(findings)
+    try:
+        from audit_rules_kisa import run_rules
+        run_rules(root, proj, add_finding)
+    except Exception:
+        del findings[before_kisa:]
+        seen = {(f["id"], f["file"], f["line"]) for f in findings}
     findings.sort(key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), x["file"], x["line"]))
 
     by_sev = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}

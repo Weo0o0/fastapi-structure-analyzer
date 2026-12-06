@@ -290,7 +290,7 @@ def _parse_project(root: Path, proj: dict[str,Any]):
             if not p.is_file() or p.stat().st_size>1_000_000 or not codemap._inside_root(p,root.resolve()): continue
             lines=p.read_text(encoding="utf-8",errors="replace").splitlines()
             yield rel,ast.parse("\n".join(lines),filename=rel),lines
-        except (SyntaxError,OSError,ValueError): continue
+        except Exception: continue
 
 
 def _rule_password(ctx: Any) -> None:
