@@ -109,6 +109,9 @@ class DiagFalsePositiveTests(unittest.TestCase):
             "def mixed(ext: str):\n"
             "    path = f\"{uuid.uuid4().hex}{ext}\"\n"
             "    open(path)\n"
+            "def uuid_after_input(name: str):\n"
+            "    path = f\"{name}{uuid.uuid4().hex}\"\n"
+            "    open(path)\n"
             "def joined(user_dir: str):\n"
             "    path = os.path.join(user_dir, uuid.uuid4().hex)\n"
             "    open(path)\n"
@@ -117,7 +120,7 @@ class DiagFalsePositiveTests(unittest.TestCase):
             "    open(path)\n"
         )})
         findings = [(f["func"], f["id"]) for f in res["findings"] if f["id"] == "SEC-010"]
-        self.assertEqual(findings, [("mixed", "SEC-010"), ("joined", "SEC-010")])
+        self.assertEqual(findings, [("uuid_after_input", "SEC-010"), ("joined", "SEC-010")])
 
     def test_sec010_fullmatch_guards_are_scoped_to_rejected_or_matched_paths(self):
         res = self._audit_tmp({"app/paths.py": (
@@ -192,7 +195,7 @@ class DiagFalsePositiveTests(unittest.TestCase):
     def test_fixture_sec010_guarded_helpers_fullmatch_uuid_excluded_and_raw_caught(self):
         res = audit_engine.run_audit(FX)
         sec10 = [(f["file"], f["func"]) for f in res["findings"] if f["id"] == "SEC-010"]
-        self.assertEqual(sec10, [("app/main.py", "save_cover_safe"), ("app/main.py", "download_unsafe")])
+        self.assertEqual(sec10, [("app/main.py", "download_unsafe")])
 
     def test_fixture_db003_committing_caller_excluded_and_uncommitted_caught(self):
         res = audit_engine.run_audit(FX)

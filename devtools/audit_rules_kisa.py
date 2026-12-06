@@ -203,6 +203,20 @@ _PATH_ARG_SINKS = {"FileResponse", "open", "send_file", "remove", "rename", "cop
 def _is_uuid_generated_name(node: ast.AST | None, tainted: set[str]) -> bool:
     if node is None or (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)):
         return False
+    def starts_with_uuid(part: ast.AST) -> bool:
+        if isinstance(part, ast.BinOp) and isinstance(part.op, ast.Add):
+            return starts_with_uuid(part.left)
+        if isinstance(part, ast.JoinedStr) and part.values and isinstance(part.values[0], ast.FormattedValue):
+            part = part.values[0].value
+        return any(
+            isinstance(c, ast.Call) and _call_name(c).split(".")[-1] in _UUID_CALLS
+            for c in ast.walk(part)
+        )
+
+    if isinstance(node, ast.JoinedStr) and starts_with_uuid(node):
+        return True
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add) and starts_with_uuid(node):
+        return True
     return not (names_in(node) & tainted) and any(
         isinstance(c, ast.Call) and _call_name(c).split(".")[-1] in _UUID_CALLS
         for c in ast.walk(node)
