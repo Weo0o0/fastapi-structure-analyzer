@@ -34,6 +34,14 @@ python devtools/run_studio.py samples/mini-library --no-browser --legacy
 
 `--legacy`도 `127.0.0.1`에만 바인딩합니다. 샘플 서버를 별도로 공개하지 마세요.
 
+### 문제 해결
+
+| 문제 | 원인과 해결 |
+|---|---|
+| 패키지 없음(종료 코드 2) | `FastAPI 모드에 필요한 패키지가 없습니다` 안내가 나오면 `python -m pip install -r requirements.txt`를 실행하거나 `--legacy`로 시작합니다. |
+| 포트 사용 중 | `포트 {port}를 이미 다른 프로그램이 쓰고 있습니다` 안내가 나오면 `-p`로 다른 포트를 지정합니다. |
+| 오프라인에서 `/docs`가 비어 보임 | Swagger UI를 CDN에서 가져오므로 인터넷 연결 후 다시 엽니다. API 자체는 오프라인에서도 동작합니다. |
+
 ## 3. 화면 안내
 
 상단에는 프로젝트 구조를 보여 주는 **함수 해부실**과 **더 보기** 메뉴가 있습니다. 메뉴 항목은 API 심층, 진단, API 테스트, DB 이력, 에러, 원리 도감, 기준점, 변경만입니다.
@@ -137,6 +145,37 @@ curl 'http://127.0.0.1:8765/api/diagnosis_report?format=md&scope=all&download=1'
 ## 10. 테스트 실행
 
 루트 테스트는 `unittest`로, 각 샘플 기능 테스트는 `pytest`로 실행합니다. 현재 루트 unittest는 304개 통과입니다.
+
+### `--pipe` 실시간 에러 점멸
+
+터미널을 두 개 엽니다. 첫 번째에서는 스튜디오를 실행하고, 두 번째에서는 백엔드 폴더에서 서버 로그를 연결합니다.
+
+```bash
+# 터미널 1: 저장소 루트에서
+python devtools/run_studio.py <백엔드 폴더>
+
+# 터미널 2: 백엔드 폴더에서
+uvicorn main:app --port 8000 2>&1 | python <저장소 경로>/devtools/live_errors.py --pipe --root .
+```
+
+`--root`는 백엔드 폴더를 기준으로 에러 파일 경로를 지도와 연결합니다. `--studio`는 연결할 스튜디오 주소이며 기본값은 `http://127.0.0.1:8765`입니다. 스튜디오가 실행 중일 때 `python devtools/live_errors.py --test-notify`로 연결과 점멸을 확인할 수 있습니다.
+
+### `logclean` 단독 실행
+
+```bash
+python devtools/logclean.py --demo
+python devtools/logclean.py error.log
+uvicorn main:app 2>&1 | python devtools/logclean.py
+python devtools/logclean.py --clip
+python devtools/logclean.py error.log --json
+```
+
+### 폴더 구조
+
+- `devtools/`: 분석기와 실행 도구
+- `docs/`: 상세 문서와 이미지
+- `samples/`: `mini-library`, `vuln-demo` 학습용 백엔드
+- `tests/`: 루트 테스트와 테스트 fixture
 
 ```bash
 source ~/.venvs/fsa/bin/activate

@@ -2,7 +2,7 @@
 
 - 추가: TOC-001/002 경쟁 조건 의심 규칙, 취약·안전 예제, `/api/diagnosis_report` JSON·CSV·Markdown 출력, 진단 결과표 화면.
 - 문서: README 한국어·영어, 구조·기능·학습 문서, 4~6일차 기능 목록과 변경 기록을 갱신했습니다.
-- 테스트: 5일차 247개에서 48개를 추가해 통합 후 295개였고, 문서 정합성 8개를 더해 현재 304개가 통과합니다 (`python -m unittest discover -s tests`).
+- 테스트: 5일차 247개에서 57개를 추가해 304개가 통과합니다 (`python -m unittest discover -s tests`).
 - 기존 API 응답 키에 변경이 없으며 기존 응답에 키만 추가합니다. 결과표의 잘못된 쿼리값은 FastAPI 422, 레거시 400으로 응답합니다.
 - 새 주요 파일: `devtools/audit_rules_race.py`, `devtools/diagnosis_report.py`, `tests/test_audit_race_rules.py`, `tests/test_diagnosis_report.py`, `tests/test_docs_consistency.py`, `samples/vuln-demo/app/routers/race.py`.
 

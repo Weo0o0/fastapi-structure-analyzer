@@ -34,6 +34,14 @@ python devtools/run_studio.py samples/mini-library --no-browser --legacy
 
 `--legacy` also binds only to `127.0.0.1`. Do not expose sample servers publicly.
 
+### Troubleshooting
+
+| Problem | Cause and fix |
+|---|---|
+| Missing packages (exit code 2) | If you see `FastAPI 모드에 필요한 패키지가 없습니다`, run `python -m pip install -r requirements.txt` or start with `--legacy`. |
+| Port already in use | If you see `포트 {port}를 이미 다른 프로그램이 쓰고 있습니다`, choose another port with `-p`. |
+| `/docs` looks blank offline | Swagger UI is loaded from a CDN. Open it again when online; the API itself works offline. |
+
 ## 3. Screen guide
 
 The top area contains the **Function Lab** and a **More** menu. Its items are API Deep Dive, Audit, API Test, DB History, Errors, Glossary, Snapshot, and Changes Only.
@@ -137,6 +145,37 @@ Pattern-based findings can be false positives and require human review. Security
 ## 10. Running tests
 
 The repository suite uses `unittest`; each sample's functional tests use `pytest`. The current repository suite passes 304 tests.
+
+### `--pipe` live error blink
+
+Open two terminals. Start the studio in the first, then pipe the backend server logs from the backend folder in the second.
+
+```bash
+# Terminal 1: from the repository root
+python devtools/run_studio.py <backend folder>
+
+# Terminal 2: from the backend folder
+uvicorn main:app --port 8000 2>&1 | python <repository path>/devtools/live_errors.py --pipe --root .
+```
+
+`--root` maps error file paths relative to the backend folder. `--studio` sets the studio address and defaults to `http://127.0.0.1:8765`. With the studio running, use `python devtools/live_errors.py --test-notify` to check the connection and map notification.
+
+### Run `logclean` on its own
+
+```bash
+python devtools/logclean.py --demo
+python devtools/logclean.py error.log
+uvicorn main:app 2>&1 | python devtools/logclean.py
+python devtools/logclean.py --clip
+python devtools/logclean.py error.log --json
+```
+
+### Folder structure
+
+- `devtools/`: analyzer and command-line tools
+- `docs/`: detailed documentation and images
+- `samples/`: the `mini-library` and `vuln-demo` learning backends
+- `tests/`: repository tests and test fixtures
 
 ```bash
 source ~/.venvs/fsa/bin/activate
