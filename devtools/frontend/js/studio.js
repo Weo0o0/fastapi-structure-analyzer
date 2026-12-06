@@ -497,13 +497,21 @@ function renderTestMap(d, body) {
     </div>
     ${s.tests ? "" : `<div class="empty-state">테스트 파일이 없습니다. <code>tests/</code> 폴더에 <code>test_*.py</code>를 만들어 보세요 (P22).</div>`}
     <div class="sec-box"><div class="sec-title">엔드포인트별 테스트 보호 현황</div>
-      ${(d.endpoints || []).length ? (d.endpoints || []).map(ep => `<div class="testmap-row ${ep.covered ? "" : "testmap-uncovered"}">
-        <span class="testmap-method mono">${esc(ep.method)}</span>
-        <span class="mono text-path">${esc(ep.path)}</span>
-        <span class="testmap-dot" style="background:var(${ep.covered ? "--green" : "--red"});"></span>
-        ${ep.covered ? (ep.tests || []).map(t => `<span><span class="line-jump mono" data-jump="${esc(t.file)}" data-line="${Number(t.line) || 1}">${typeIcon('test')} ${esc(t.func)}</span> <span class="testmap-via">(${esc(viaLabel(t.via))})</span></span>`).join("") : `<span class="testmap-via">테스트 없음</span>`}
-        ${(ep.status_asserts || []).length ? `<span class="testmap-via mono">확인 상태: ${esc(ep.status_asserts.join(", "))}</span>` : ""}
-      </div>`).join("") : `<div class="empty-state">감지된 엔드포인트가 없습니다.</div>`}
+      ${(d.endpoints || []).length ? (d.endpoints || []).map(ep => {
+        const tests = ep.tests || [];
+        const testIcon = typeIcon('test');
+        const testItems = (ep.tests || []).map(t => `<div class="testmap-test-row"><button type="button" class="line-jump testmap-test mono" data-jump="${esc(t.file)}" data-line="${Number(t.line) || 1}">${esc(t.func)}</button> <span class="testmap-via">(${esc(viaLabel(t.via))})</span></div>`);
+        return `<div class="testmap-row ${ep.covered ? "" : "testmap-uncovered"}">
+          <div class="testmap-head">
+            <span class="testmap-method mono">${esc(ep.method)}</span>
+            <span class="mono text-path">${esc(ep.path)}</span>
+            <span class="testmap-dot" style="background:var(${ep.covered ? "--green" : "--red"});"></span>
+            <span class="testmap-via">${ep.covered ? `${testIcon} 테스트 ${tests.length}개` : "테스트 없음"}</span>
+            ${(ep.status_asserts || []).length ? `<span class="testmap-via mono testmap-head-status">확인 상태: ${esc(ep.status_asserts.join(", "))}</span>` : ""}
+          </div>
+          ${ep.covered && testItems.length ? `<div class="testmap-tests">${testItems.slice(0, 3).join("")}${testItems.length > 3 ? `<details class="disclose"><summary>테스트 ${testItems.length - 3}개 더 보기</summary><div class="disclose-body">${testItems.slice(3).join("")}</div></details>` : ""}</div>` : ""}
+        </div>`;
+      }).join("") : `<div class="empty-state">감지된 엔드포인트가 없습니다.</div>`}
     </div>
     <div class="sec-box"><div class="sec-title">픽스처 체인</div><div class="flow-wrap">
       ${(d.fixtures || []).map(f => `<div class="flow-node"><span class="flow-dot"></span><div><strong style="font-weight:600;">${esc(f.name)}</strong> <span class="testmap-via">${esc(f.scope)}${f.yields ? " · 정리 있음" : ""}</span>

@@ -1065,6 +1065,13 @@ if (!clipHtml.includes('data-clip-toggle="1"') || !clipHtml.includes('env-clip')
         proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/studio.js")], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
+    def test_testmap_test_names_collapse_into_disclose_without_per_test_icon(self):
+        testmap = self.studio_js.split("function renderTestMap(", 1)[1].split("function renderEnvFlow(", 1)[0]
+        self.assertIn('class="disclose"', testmap)
+        self.assertIn("더 보기", testmap)
+        tests_block = testmap.split("(ep.tests || []).map(", 1)[1].split("엔드포인트", 1)[0]
+        self.assertNotIn("typeIcon('test')", tests_block)
+
 
 if __name__ == "__main__":
     unittest.main()
