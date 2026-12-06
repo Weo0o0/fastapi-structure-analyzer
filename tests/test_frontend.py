@@ -364,6 +364,12 @@ class Day6UiStringTests(unittest.TestCase):
         self.assertIn("download", self.report)
         self.assertIn("표에 넣을 진단이 없습니다.", self.report)
         self.assertIn("esc(", self.report)
+        for mapping in ('"높음": "risk-high"', '"중간": "risk-mid"', '"낮음": "risk-low"'):
+            self.assertIn(mapping, self.report)
+        self.assertIn('c === "위험도"', self.report)
+        self.assertIn("${esc(value)}", self.report)
+        for rule in (".risk-high { color: var(--red); }", ".risk-mid { color: var(--gold); }", ".risk-low { color: var(--muted); }"):
+            self.assertIn(rule, self.day6_css)
         self.assertIn("copyStudioText(", self.copy_md)
         self.assertIn('Markdown 표를 복사했습니다.', self.copy_md)
         self.assertNotRegex(self.report, r"onclick\s*=\s*['\"][^'\"]*esc\(")

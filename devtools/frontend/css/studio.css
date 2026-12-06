@@ -110,6 +110,9 @@
   .report-table { min-width: 980px; }
   .report-table th, .report-table td { vertical-align: top; white-space: normal; word-break: break-word; }
   .report-table td { color: var(--text); }
+  .report-table td.risk-high { color: var(--red); }
+  .report-table td.risk-mid { color: var(--gold); }
+  .report-table td.risk-low { color: var(--muted); }
 /* day6:end */
 
   /* 샌드박스 & DB Diff */

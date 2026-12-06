@@ -741,7 +741,11 @@ function renderAuditReport(d) {
       <div class="sec-box" style="overflow:auto;">
         <table class="mini-table report-table">
           <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead>
-          <tbody>${rows.map(row => `<tr>${cols.map(c => `<td>${esc(row[c] == null ? "" : row[c])}</td>`).join("")}</tr>`).join("")}</tbody>
+          <tbody>${rows.map(row => `<tr>${cols.map(c => {
+            const value = row[c] == null ? "" : row[c];
+            const riskClass = c === "위험도" ? ({ "높음": "risk-high", "중간": "risk-mid", "낮음": "risk-low" }[value] || "") : "";
+            return `<td${riskClass ? ` class="${riskClass}"` : ""}>${esc(value)}</td>`;
+          }).join("")}</tr>`).join("")}</tbody>
         </table>
       </div>
     ` : `<div class="sec-box">표에 넣을 진단이 없습니다.</div>`}
