@@ -117,7 +117,7 @@ class DocsTests(unittest.TestCase):
             ("get", "/api/live_errors"), ("post", "/api/live_errors"), ("post", "/api/live_errors/clear"),
             ("get", "/api/test_map"), ("get", "/api/env_flow"), ("get", "/api/log_config"),
             ("get", "/api/live_errors/logs"), ("post", "/api/live_errors/logs"),
-            ("get", "/api/diagnosis_report"),
+            ("get", "/api/diagnosis_report"), ("get", "/api/rules"),
         }
         got = {(m, p) for p, ops in spec["paths"].items() for m in ops}
         self.assertEqual(got, expected)  # 화면 경로(/, /static, /favicon)는 문서에서 숨김
@@ -225,7 +225,7 @@ class SameResponsesAsLegacyTests(unittest.TestCase):
                      "/api/auth_matrix", "/api/contracts", "/api/db_overview", "/api/outbound", "/api/live_errors",
                      "/api/test_map", "/api/env_flow", "/api/log_config", "/api/live_errors/logs?levels=ERROR&after=0",
                      "/api/textfile?path=docker-compose.yml", "/api/diagnosis_report",
-                     "/api/diagnosis_report?scope=all"]
+                     "/api/diagnosis_report?scope=all", "/api/rules", "/api/rules?category=SEC"]
             for p in paths:
                 self.assertEqual(get(legacy.server_address[1], p), get(fast.server_address[1], p), p)
         finally:

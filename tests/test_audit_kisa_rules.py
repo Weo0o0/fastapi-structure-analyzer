@@ -766,7 +766,12 @@ class KisaRuleTests(unittest.TestCase):
         self.assertEqual(res["suspected"], sum(1 for f in fs if f["verdict"] == "suspected"))
         self.assertEqual(set(res["by_severity"]), {"CRITICAL", "HIGH", "MEDIUM", "LOW"})
         self.assertEqual(sum(res["by_severity"].values()), len(fs))
-        self.assertEqual(res["score"], max(0, 100 - sum({"CRITICAL": 20, "HIGH": 12, "MEDIUM": 6, "LOW": 2}[f["severity"]] for f in fs)))
+        weights = {"CRITICAL": 20, "HIGH": 12, "MEDIUM": 6, "LOW": 2}
+        expected_penalty = sum(
+            weights[f["severity"]] if f["verdict"] == "confirmed" else weights[f["severity"]] // 2
+            for f in fs
+        )
+        self.assertEqual(res["score"], max(0, 100 - min(100, expected_penalty)))
 
 
 if __name__ == "__main__":
