@@ -136,7 +136,7 @@ curl 'http://127.0.0.1:8765/api/diagnosis_report?format=md&scope=all&download=1'
 
 ## 10. 테스트 실행
 
-루트 테스트는 `unittest`로, 각 샘플 기능 테스트는 `pytest`로 실행합니다. 현재 루트 unittest는 303개 통과입니다.
+루트 테스트는 `unittest`로, 각 샘플 기능 테스트는 `pytest`로 실행합니다. 현재 루트 unittest는 304개 통과입니다.
 
 ```bash
 source ~/.venvs/fsa/bin/activate

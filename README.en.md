@@ -136,7 +136,7 @@ Pattern-based findings can be false positives and require human review. Security
 
 ## 10. Running tests
 
-The repository suite uses `unittest`; each sample's functional tests use `pytest`. The current repository suite passes 303 tests.
+The repository suite uses `unittest`; each sample's functional tests use `pytest`. The current repository suite passes 304 tests.
 
 ```bash
 source ~/.venvs/fsa/bin/activate
