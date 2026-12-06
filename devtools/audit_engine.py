@@ -22,6 +22,25 @@ codemap.IGNORE_DIRS.add("devtools")
 SEVERITY_WEIGHT = {"CRITICAL": 20, "HIGH": 12, "MEDIUM": 6, "LOW": 2}
 SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 
+RULE_META = {
+    "SEC-001": {"lesson": "P33", "verdict": "confirmed"},
+    "SEC-002": {"lesson": "P33", "verdict": "confirmed"},
+    "SEC-003": {"lesson": "P30", "verdict": "suspected"},
+    "SEC-004": {"lesson": "P31", "verdict": "suspected"},
+    "SEC-005": {"lesson": None, "verdict": "confirmed"},
+    "SEC-006": {"lesson": "P35", "verdict": "suspected"},
+    "SEC-008": {"lesson": "P33", "verdict": "confirmed"},
+    "SEC-010": {"lesson": "P30", "verdict": "suspected"},
+    "SEC-011": {"lesson": "P31", "verdict": "suspected"},
+    "SEC-012": {"lesson": "P31", "verdict": "suspected"},
+    "SEC-013": {"lesson": "P31", "verdict": "suspected"},
+    "SEC-014": {"lesson": "P32", "verdict": "suspected"},
+    "SEC-015": {"lesson": "P33", "verdict": "suspected"},
+    "SEC-016": {"lesson": "P34", "verdict": "suspected"},
+    "SEC-017": {"lesson": "P35", "verdict": "suspected"},
+    "SEC-019": {"lesson": "P34", "verdict": "suspected"},
+}
+
 SECRET_VAR_RE = re.compile(r"(?:password|passwd|pwd|secret|api_?key|jwt_?secret|private_?key|access_?key|client_?secret)", re.I)
 CLOUD_KEY_RE = re.compile(r"(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN (?:RSA |EC |PGP )?PRIVATE KEY-----)")
 DB_CRED_URI_RE = re.compile(r"(?:postgres(?:ql)?|mysql|mariadb|redis|mongodb(?:\+srv)?)://[^:\s/@]+:[^@\s]+@", re.I)
@@ -92,6 +111,7 @@ def run_audit(root: Path) -> dict[str, Any]:
 
     model_names = {m["name"] for m in proj["models"]}
     models_with_rel = {m["name"] for m in proj["models"] if m["relationships"]}
+    func_cache: dict[str, list[tuple[int, int, str]]] = {}
 
     def add_finding(
         rule_id: str,
@@ -103,11 +123,27 @@ def run_audit(root: Path) -> dict[str, Any]:
         snippet: str,
         risk: str,
         fix: str,
+        *,
+        what: str = "",
     ):
         key = (rule_id, file_path, line)
         if key in seen:
             return
         seen.add(key)
+        if file_path not in func_cache:
+            func_cache[file_path] = []
+            source_path = root / file_path
+            try:
+                if source_path.is_file() and source_path.stat().st_size <= 1_000_000:
+                    source_tree = ast.parse(source_path.read_text(encoding="utf-8", errors="replace"), filename=file_path)
+                    func_cache[file_path] = [
+                        (n.lineno, getattr(n, "end_lineno", n.lineno), n.name)
+                        for n in ast.walk(source_tree)
+                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    ]
+            except (SyntaxError, OSError):
+                pass
+        meta = RULE_META.get(rule_id, {"lesson": None, "verdict": "suspected"})
         findings.append({
             "id": rule_id,
             "severity": severity,  # CRITICAL | HIGH | MEDIUM | LOW
@@ -118,6 +154,10 @@ def run_audit(root: Path) -> dict[str, Any]:
             "snippet": codemap.mask_code_secrets(snippet.strip())[:120],
             "risk": risk,
             "fix": fix,
+            "what": what,
+            "lesson": meta["lesson"],
+            "verdict": meta["verdict"],
+            "func": next((name for start, end, name in sorted(func_cache[file_path], key=lambda f: f[1] - f[0]) if start <= line <= end), ""),
         })
 
     # ------------------------------------------------------------------
@@ -400,10 +440,16 @@ def run_audit(root: Path) -> dict[str, Any]:
     by_sev = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
     by_cat = {"SECURITY": 0, "DESIGN": 0, "PERF_DB": 0}
     penalty = 0
+    by_lesson: dict[str, int] = {}
+    suspected = 0
     for f in findings:
         by_sev[f["severity"]] = by_sev.get(f["severity"], 0) + 1
         by_cat[f["category"]] = by_cat.get(f["category"], 0) + 1
         penalty += SEVERITY_WEIGHT.get(f["severity"], 2)
+        if f["lesson"]:
+            by_lesson[f["lesson"]] = by_lesson.get(f["lesson"], 0) + 1
+        if f["verdict"] == "suspected":
+            suspected += 1
 
     score = max(0, 100 - min(100, penalty))
     grade = "A" if score >= 90 else ("B" if score >= 75 else ("C" if score >= 55 else "D"))
@@ -415,6 +461,8 @@ def run_audit(root: Path) -> dict[str, Any]:
         "by_severity": by_sev,
         "by_category": by_cat,
         "findings": findings,
+        "by_lesson": by_lesson,
+        "suspected": suspected,
     }
 
 
