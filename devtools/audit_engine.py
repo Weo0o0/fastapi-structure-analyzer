@@ -22,6 +22,25 @@ codemap.IGNORE_DIRS.add("devtools")
 SEVERITY_WEIGHT = {"CRITICAL": 20, "HIGH": 12, "MEDIUM": 6, "LOW": 2}
 SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 
+RULE_META = {
+    "SEC-001": {"lesson": "P33", "verdict": "confirmed"},
+    "SEC-002": {"lesson": "P33", "verdict": "confirmed"},
+    "SEC-003": {"lesson": "P30", "verdict": "suspected"},
+    "SEC-004": {"lesson": "P31", "verdict": "suspected"},
+    "SEC-005": {"lesson": None, "verdict": "confirmed"},
+    "SEC-006": {"lesson": "P35", "verdict": "suspected"},
+    "SEC-008": {"lesson": "P33", "verdict": "confirmed"},
+    "SEC-010": {"lesson": "P30", "verdict": "suspected"},
+    "SEC-011": {"lesson": "P31", "verdict": "suspected"},
+    "SEC-012": {"lesson": "P31", "verdict": "suspected"},
+    "SEC-013": {"lesson": "P31", "verdict": "suspected"},
+    "SEC-014": {"lesson": "P32", "verdict": "suspected"},
+    "SEC-015": {"lesson": "P33", "verdict": "suspected"},
+    "SEC-016": {"lesson": "P34", "verdict": "suspected"},
+    "SEC-017": {"lesson": "P35", "verdict": "suspected"},
+    "SEC-019": {"lesson": "P34", "verdict": "suspected"},
+}
+
 SECRET_VAR_RE = re.compile(r"(?:password|passwd|pwd|secret|api_?key|jwt_?secret|private_?key|access_?key|client_?secret)", re.I)
 CLOUD_KEY_RE = re.compile(r"(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN (?:RSA |EC |PGP )?PRIVATE KEY-----)")
 DB_CRED_URI_RE = re.compile(r"(?:postgres(?:ql)?|mysql|mariadb|redis|mongodb(?:\+srv)?)://[^:\s/@]+:[^@\s]+@", re.I)
@@ -30,6 +49,11 @@ LOG_SENSITIVE_RE = re.compile(r"(?:password|passwd|token|secret|authorization|ap
 
 def _u(node: ast.AST | None) -> str:
     return codemap.safe_unparse(node)
+
+
+def _mask_secret_literals(snippet: str) -> str:
+    # shortcut: 모든 긴 문자열 리터럴을 가리며, 구분이 필요해지면 규칙별 마스킹으로 바꿉니다.
+    return re.sub(r"(['\"])(?:\\.|(?!\1).){4,}?\1", lambda m: m.group(1) + "[MASKED]" + m.group(1), snippet)
 
 
 LIST_TYPE_RE = re.compile(r"^(?:typing\.)?(?:list|List|Sequence|Iterable|set|Set|tuple|Tuple|Page)\[")
@@ -75,6 +99,48 @@ def _is_dynamic_sql_arg(node: ast.AST) -> bool:
     return False
 
 
+def _safe_sql_interpolation(node: ast.AST, tree: ast.Module) -> bool:
+    if not isinstance(node, ast.JoinedStr):
+        return False
+    constants: set[str] = set()
+    allowlists: set[str] = set()
+    literals: set[str] = set()
+    for item in tree.body:
+        if isinstance(item, (ast.Assign, ast.AnnAssign)):
+            value = item.value
+            targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    if target.id.isupper() and isinstance(value, ast.Constant) and isinstance(value.value, str):
+                        constants.add(target.id)
+                    if isinstance(value, ast.Dict):
+                        allowlists.add(target.id)
+        for sub in ast.walk(item):
+            if isinstance(sub, ast.arg) and "Literal[" in codemap.safe_unparse(sub.annotation):
+                literals.add(sub.arg)
+    fields = [x.value for x in node.values if isinstance(x, ast.FormattedValue)]
+    return bool(fields) and all(
+        (isinstance(v, ast.Subscript) and isinstance(v.value, ast.Name) and v.value.id in allowlists)
+        or (isinstance(v, ast.Name) and v.id in constants | literals)
+        for v in fields
+    )
+
+
+def _is_static_string(node: ast.AST, tree: ast.Module) -> bool:
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str)
+    if isinstance(node, ast.Name):
+        return any(
+            isinstance(item, ast.Assign)
+            and isinstance(item.value, ast.Constant)
+            and isinstance(item.value.value, str)
+            and item.value.value
+            and any(isinstance(target, ast.Name) and target.id == node.id for target in item.targets)
+            for item in tree.body
+        )
+    return False
+
+
 def _is_placeholder_secret(val: str) -> bool:
     low = val.strip().lower()
     return (
@@ -92,6 +158,7 @@ def run_audit(root: Path) -> dict[str, Any]:
 
     model_names = {m["name"] for m in proj["models"]}
     models_with_rel = {m["name"] for m in proj["models"] if m["relationships"]}
+    func_cache: dict[str, list[tuple[int, int, str]]] = {}
 
     def add_finding(
         rule_id: str,
@@ -103,11 +170,30 @@ def run_audit(root: Path) -> dict[str, Any]:
         snippet: str,
         risk: str,
         fix: str,
+        *,
+        what: str = "",
     ):
         key = (rule_id, file_path, line)
         if key in seen:
             return
         seen.add(key)
+        if file_path not in func_cache:
+            func_cache[file_path] = []
+            source_path = root / file_path
+            try:
+                if source_path.is_file() and source_path.stat().st_size <= 1_000_000:
+                    source_tree = ast.parse(source_path.read_text(encoding="utf-8", errors="replace"), filename=file_path)
+                    func_cache[file_path] = [
+                        (n.lineno, getattr(n, "end_lineno", n.lineno), n.name)
+                        for n in ast.walk(source_tree)
+                        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    ]
+            except (SyntaxError, OSError):
+                pass
+        meta = RULE_META.get(rule_id, {"lesson": None, "verdict": "suspected"})
+        safe_snippet = codemap.mask_code_secrets(snippet.strip())[:120]
+        if rule_id in ("SEC-001", "SEC-002"):
+            safe_snippet = _mask_secret_literals(safe_snippet)
         findings.append({
             "id": rule_id,
             "severity": severity,  # CRITICAL | HIGH | MEDIUM | LOW
@@ -115,9 +201,13 @@ def run_audit(root: Path) -> dict[str, Any]:
             "title": title,
             "file": file_path,
             "line": line,
-            "snippet": codemap.mask_code_secrets(snippet.strip())[:120],
+            "snippet": safe_snippet,
             "risk": risk,
             "fix": fix,
+            "what": what,
+            "lesson": meta["lesson"],
+            "verdict": meta["verdict"],
+            "func": next((name for start, end, name in sorted(func_cache[file_path], key=lambda f: f[1] - f[0]) if start <= line <= end), ""),
         })
 
     # ------------------------------------------------------------------
@@ -214,13 +304,14 @@ def run_audit(root: Path) -> dict[str, Any]:
                 # 2-3) SQL Injection 의심 (execute / text / raw 에 문자열 결합)
                 short_name = cname.split(".")[-1]
                 if short_name in ("execute", "executemany", "text", "raw") and node.args:
-                    if _is_dynamic_sql_arg(node.args[0]):
+                    if _is_dynamic_sql_arg(node.args[0]) and not _safe_sql_interpolation(node.args[0], tree):
                         add_finding(
                             "SEC-003", "CRITICAL", "SECURITY",
                             "문자열 결합 기반 SQL 쿼리 (SQL 인젝션 위험)",
                             rel, node.lineno, lines[node.lineno - 1],
                             "사용자 입력이 SQL 문장에 그대로 끼어들면 공격자가 DB 전체 데이터를 탈취하거나 삭제할 수 있습니다.",
                             "ORM 메서드(`.where(Book.id == book_id)`) 또는 파라미터 바인딩(`text('SELECT ... WHERE id=:id'), {'id': book_id}`)을 사용하세요.",
+                            what="SQL 문장 안에 사용자가 보낸 글자가 그대로 섞여 들어가는 상태입니다.",
                         )
 
                 # 2-4) 위험 실행 함수 (eval / exec / pickle.loads / shell=True)
@@ -235,6 +326,8 @@ def run_audit(root: Path) -> dict[str, Any]:
                 if short_name in ("run", "Popen", "call", "check_output"):
                     for kw in node.keywords:
                         if kw.arg == "shell" and _u(kw.value) == "True":
+                            if node.args and not _is_static_string(node.args[0], tree):
+                                continue
                             add_finding(
                                 "SEC-004", "HIGH", "SECURITY",
                                 "subprocess(..., shell=True) 명령 주입 위험",
@@ -395,15 +488,28 @@ def run_audit(root: Path) -> dict[str, Any]:
                     "`skip: int = 0, limit: int = 20` 쿼리 파라미터를 추가해 한 번에 반환할 최대 건수를 제한하세요.",
                 )
 
+    before_kisa = len(findings)
+    try:
+        from audit_rules_kisa import run_rules
+        run_rules(root, proj, add_finding)
+    except Exception:
+        del findings[before_kisa:]
+        seen = {(f["id"], f["file"], f["line"]) for f in findings}
     findings.sort(key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), x["file"], x["line"]))
 
     by_sev = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
     by_cat = {"SECURITY": 0, "DESIGN": 0, "PERF_DB": 0}
     penalty = 0
+    by_lesson: dict[str, int] = {}
+    suspected = 0
     for f in findings:
         by_sev[f["severity"]] = by_sev.get(f["severity"], 0) + 1
         by_cat[f["category"]] = by_cat.get(f["category"], 0) + 1
         penalty += SEVERITY_WEIGHT.get(f["severity"], 2)
+        if f["lesson"]:
+            by_lesson[f["lesson"]] = by_lesson.get(f["lesson"], 0) + 1
+        if f["verdict"] == "suspected":
+            suspected += 1
 
     score = max(0, 100 - min(100, penalty))
     grade = "A" if score >= 90 else ("B" if score >= 75 else ("C" if score >= 55 else "D"))
@@ -415,6 +521,8 @@ def run_audit(root: Path) -> dict[str, Any]:
         "by_severity": by_sev,
         "by_category": by_cat,
         "findings": findings,
+        "by_lesson": by_lesson,
+        "suspected": suspected,
     }
 
 
