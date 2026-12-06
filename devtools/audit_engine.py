@@ -16,53 +16,15 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import codemap
+import rule_catalog
 
 codemap.IGNORE_DIRS.add("devtools")
 
 SEVERITY_WEIGHT = {"CRITICAL": 20, "HIGH": 12, "MEDIUM": 6, "LOW": 2}
 SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 
-RULE_META = {
-    "SEC-001": {"lesson": "P33", "verdict": "confirmed", "kisa_type": "보안기능"},
-    "SEC-002": {"lesson": "P33", "verdict": "confirmed", "kisa_type": "보안기능"},
-    "SEC-003": {"lesson": "P30", "verdict": "suspected", "kisa_type": "입력데이터 검증 및 표현"},
-    "SEC-004": {"lesson": "P31", "verdict": "suspected", "kisa_type": "API 오용"},
-    "SEC-005": {"lesson": None, "verdict": "confirmed", "kisa_type": "보안기능"},
-    "SEC-006": {"lesson": "P35", "verdict": "suspected", "kisa_type": "보안기능"},
-    "SEC-008": {"lesson": "P33", "verdict": "confirmed", "kisa_type": "보안기능"},
-    "SEC-010": {"lesson": "P30", "verdict": "suspected", "kisa_type": "입력데이터 검증 및 표현"},
-    "SEC-011": {"lesson": "P31", "verdict": "suspected", "kisa_type": "입력데이터 검증 및 표현"},
-    "SEC-012": {"lesson": "P31", "verdict": "suspected", "kisa_type": "입력데이터 검증 및 표현"},
-    "SEC-013": {"lesson": "P31", "verdict": "suspected", "kisa_type": "입력데이터 검증 및 표현"},
-    "SEC-014": {"lesson": "P32", "verdict": "suspected", "kisa_type": "보안기능"},
-    "SEC-015": {"lesson": "P33", "verdict": "suspected", "kisa_type": "보안기능"},
-    "SEC-016": {"lesson": "P34", "verdict": "suspected", "kisa_type": "보안기능"},
-    "SEC-017": {"lesson": "P35", "verdict": "suspected", "kisa_type": "에러처리"},
-    "SEC-019": {"lesson": "P34", "verdict": "suspected", "kisa_type": "보안기능"},
-    "TOC-001": {"lesson": "P36", "verdict": "suspected", "kisa_type": "시간 및 상태"},
-    "TOC-002": {"lesson": "P36", "verdict": "suspected", "kisa_type": "시간 및 상태"},
-    "DES-001": {"lesson": None, "verdict": "suspected", "kisa_type": "캡슐화"},
-    "DES-002": {"lesson": None, "verdict": "suspected", "kisa_type": "해당 없음(설계·성능)"},
-    "DES-003": {"lesson": None, "verdict": "suspected", "kisa_type": "해당 없음(설계·성능)"},
-    "DB-001": {"lesson": None, "verdict": "suspected", "kisa_type": "해당 없음(설계·성능)"},
-    "DB-002": {"lesson": None, "verdict": "suspected", "kisa_type": "해당 없음(설계·성능)"},
-    "DB-003": {"lesson": None, "verdict": "suspected", "kisa_type": "해당 없음(설계·성능)"},
-    "DB-004": {"lesson": None, "verdict": "suspected", "kisa_type": "코드오류"},
-}
-
-KISA_ITEM = {
-    "SEC-001": "하드코딩된 중요정보 사용", "SEC-002": "하드코딩된 중요정보 사용 (약한 기본값)",
-    "SEC-003": "SQL 삽입", "SEC-004": "위험한 함수 사용 (코드·명령어 실행)",
-    "SEC-005": "부적절한 CORS 설정", "SEC-006": "로그에 중요정보 노출",
-    "SEC-008": "환경변수 파일(.env) 저장소 노출", "SEC-010": "경로 조작 및 자원 삽입",
-    "SEC-011": "크로스사이트 스크립트(XSS)", "SEC-012": "위험한 형식 파일 업로드",
-    "SEC-013": "운영체제 명령어 삽입", "SEC-014": "부적절한 인가",
-    "SEC-015": "취약한 암호화·평문 비밀번호", "SEC-016": "반복된 인증시도 제한 기능 부재",
-    "SEC-017": "오류 메시지·디버그 정보 노출", "SEC-019": "신뢰할 수 없는 헤더값(X-Forwarded-For) 사용",
-    "TOC-001": "경쟁 조건: 검사 시점과 사용 시점(TOCTOU)",
-    "TOC-002": "경쟁 조건: 검사 시점과 사용 시점(TOCTOU)",
-    "DES-001": "민감 데이터 노출 가능 (응답 스키마 미지정)", "DB-004": "부적절한 자원 해제 (DB 세션 닫지 않음)",
-}
+RULE_META = rule_catalog.AUDIT_RULE_META
+KISA_ITEM = rule_catalog.KISA_ITEM
 
 SECRET_VAR_RE = re.compile(r"(?:password|passwd|pwd|secret|api_?key|jwt_?secret|private_?key|access_?key|client_?secret)", re.I)
 CLOUD_KEY_RE = re.compile(r"(?:AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN (?:RSA |EC |PGP )?PRIVATE KEY-----)")
@@ -164,6 +126,20 @@ def _is_static_string(node: ast.AST, tree: ast.Module) -> bool:
     return False
 
 
+_PLACEHOLDER_DB_URL_RE = re.compile(r"(?:^|://)user:pass@localhost(?::\d+)?(?:/\S*)?$", re.I)
+
+
+def _is_test_or_tool_file(rel: str) -> bool:
+    parts = Path(rel).parts
+    name = Path(rel).name
+    return (
+        any(p in ("tests", "test", "tools") for p in parts)
+        or name.startswith("test_")
+        or name.endswith("_test.py")
+        or name == "conftest.py"
+    )
+
+
 def _is_placeholder_secret(val: str) -> bool:
     low = val.strip().lower()
     return (
@@ -171,7 +147,49 @@ def _is_placeholder_secret(val: str) -> bool:
         or low in ("", "none", "null", "true", "false", "changeme_example", "[masked]")
         or low.startswith("your_")
         or low.startswith("example")
+        or bool(_PLACEHOLDER_DB_URL_RE.search(low))
     )
+
+
+def _is_204_endpoint(ep: dict[str, Any], tree: ast.Module | None) -> bool:
+    if tree is None:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == ep["func_name"] and node.lineno == ep["line"]:
+            for deco in node.decorator_list:
+                if not isinstance(deco, ast.Call):
+                    continue
+                for kw in deco.keywords:
+                    if kw.arg != "status_code":
+                        continue
+                    if isinstance(kw.value, ast.Constant) and kw.value.value == 204:
+                        return True
+                    if re.search(r"(?:^|\.)(?:HTTP_204_NO_CONTENT|NO_CONTENT)$", _u(kw.value)):
+                        return True
+            return False
+    return False
+
+
+def _has_committing_caller(
+    target: tuple[str, str],
+    callers_of: dict[tuple[str, str], set[tuple[str, str]]],
+    funcs_with_commit: set[tuple[str, str]],
+) -> bool:
+    visited: set[tuple[str, str]] = {target}
+    frontier = list(callers_of.get(target, ()))
+    for _ in range(6):
+        if not frontier:
+            return False
+        next_frontier: list[tuple[str, str]] = []
+        for caller in frontier:
+            if caller in visited:
+                continue
+            visited.add(caller)
+            if caller in funcs_with_commit:
+                return True
+            next_frontier.extend(callers_of.get(caller, ()))
+        frontier = next_frontier
+    return False
 
 
 def run_audit(root: Path) -> dict[str, Any]:
@@ -230,6 +248,7 @@ def run_audit(root: Path) -> dict[str, Any]:
             "what": what,
             "lesson": meta["lesson"],
             "verdict": meta["verdict"],
+            "caveat": rule_catalog.get_caveat(rule_id),
             "func": next((name for start, end, name in sorted(func_cache[file_path], key=lambda f: f[1] - f[0]) if start <= line <= end), ""),
         })
 
@@ -252,6 +271,8 @@ def run_audit(root: Path) -> dict[str, Any]:
     # ------------------------------------------------------------------
     # B. 파이썬 파일별 AST 정밀 진단
     # ------------------------------------------------------------------
+    parsed_files: list[tuple[str, ast.Module, list[str]]] = []
+    parsed_trees: dict[str, ast.Module] = {}
     for finfo in proj["files"]:
         rel = finfo["path"]
         fp = root / rel
@@ -259,38 +280,70 @@ def run_audit(root: Path) -> dict[str, Any]:
             continue
         raw = fp.read_text(encoding="utf-8", errors="replace")
         lines = raw.splitlines()
+        skip_sec001 = _is_test_or_tool_file(rel)
 
         # 1) 클라우드 키 / 개인키 / DB 비밀번호 포함 URI 스캔
-        for lineno, line_txt in enumerate(lines, start=1):
-            stripped = line_txt.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            if CLOUD_KEY_RE.search(stripped):
-                add_finding(
-                    "SEC-001", "CRITICAL", "SECURITY",
-                    "클라우드 인증키 또는 개인키 하드코딩 감지",
-                    rel, lineno, stripped,
-                    "소스코드에 포함된 키가 유출되면 공격자가 클라우드·서버 권한을 즉시 탈취할 수 있습니다.",
-                    "키를 코드에서 삭제하고 환경변수(`os.environ['...']`)로 주입한 뒤 노출된 키는 즉시 재발급하세요.",
-                )
-            elif DB_CRED_URI_RE.search(stripped):
-                add_finding(
-                    "SEC-001", "CRITICAL", "SECURITY",
-                    "DB 접속 주소에 비밀번호 직접 포함",
-                    rel, lineno, stripped,
-                    "DB 접속 URI에 평문 비밀번호가 코드에 박혀 있어 저장소 열람자 누구나 DB에 접근할 수 있습니다.",
-                    "접속 주소 전체를 `.env`의 `DATABASE_URL`로 옮기고 코드에서는 환경변수로만 읽어오세요.",
-                )
+        if not skip_sec001:
+            for lineno, line_txt in enumerate(lines, start=1):
+                stripped = line_txt.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                if CLOUD_KEY_RE.search(stripped):
+                    add_finding(
+                        "SEC-001", "CRITICAL", "SECURITY",
+                        "클라우드 인증키 또는 개인키 하드코딩 감지",
+                        rel, lineno, stripped,
+                        "소스코드에 포함된 키가 유출되면 공격자가 클라우드·서버 권한을 즉시 탈취할 수 있습니다.",
+                        "키를 코드에서 삭제하고 환경변수(`os.environ['...']`)로 주입한 뒤 노출된 키는 즉시 재발급하세요.",
+                    )
+                elif DB_CRED_URI_RE.search(stripped):
+                    url_m = re.search(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'\"`]+", stripped)
+                    if not (url_m and _is_placeholder_secret(url_m.group(0))):
+                        add_finding(
+                            "SEC-001", "CRITICAL", "SECURITY",
+                            "DB 접속 주소에 비밀번호 직접 포함",
+                            rel, lineno, stripped,
+                            "DB 접속 URI에 평문 비밀번호가 코드에 박혀 있어 저장소 열람자 누구나 DB에 접근할 수 있습니다.",
+                            "접속 주소 전체를 `.env`의 `DATABASE_URL`로 옮기고 코드에서는 환경변수로만 읽어오세요.",
+                        )
 
         try:
             tree = ast.parse(raw, filename=rel)
         except SyntaxError:
             continue
+        parsed_files.append((rel, tree, lines))
+        parsed_trees[rel] = tree
+
+    # 상위 서비스 호출자가 commit()하는지 확인하기 위한 프로젝트 AST 호출 그래프 (DB-003 오탐 방지)
+    callers_of: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    funcs_with_commit: set[tuple[str, str]] = set()
+    try:
+        import testmap_engine
+        prod_mods = {rel: testmap_engine._Mod(rel, tree) for rel, tree, _ in parsed_files if not _is_test_or_tool_file(rel)}
+        call_analyzer = testmap_engine._Analyzer(prod_mods)
+        for rel, mod in prod_mods.items():
+            for qual, (fn_node, _) in mod.funcs.items():
+                if "." in qual:
+                    continue
+                if any(
+                    isinstance(s, ast.Call) and isinstance(s.func, ast.Attribute) and s.func.attr == "commit"
+                    for s in ast.walk(fn_node)
+                ):
+                    funcs_with_commit.add((rel, qual))
+                for call in (c for c in ast.walk(fn_node) if isinstance(c, ast.Call)):
+                    callee = call_analyzer._callee(mod, call.func)
+                    if callee and callee != (rel, qual):
+                        callers_of.setdefault(callee, set()).add((rel, qual))
+    except Exception:
+        pass
+
+    for rel, tree, lines in parsed_files:
+        skip_sec001 = _is_test_or_tool_file(rel)
 
         # 2) AST 노드 스캔 (시크릿, 안전하지 않은 기본값, SQLi, 위험 함수, CORS, 로깅)
         for node in ast.walk(tree):
             # 2-1) 변수에 시크릿 문자열 직접 대입
-            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            if not skip_sec001 and isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
                 for t in node.targets:
                     if isinstance(t, ast.Name) and SECRET_VAR_RE.search(t.id):
                         if not _is_placeholder_secret(node.value.value):
@@ -425,7 +478,13 @@ def run_audit(root: Path) -> dict[str, Any]:
                 isinstance(s, ast.Call) and isinstance(s.func, ast.Attribute) and s.func.attr in ("commit", "flush")
                 for s in ast.walk(node)
             )
-            if has_add_del and not has_commit and "test" not in rel.lower():
+            if (
+                has_add_del
+                and not has_commit
+                and "test" not in rel.lower()
+                and not _is_test_or_tool_file(rel)
+                and not _has_committing_caller((rel, node.name), callers_of, funcs_with_commit)
+            ):
                 add_finding(
                     "DB-003", "HIGH", "PERF_DB",
                     f"DB 추가/삭제 후 commit() 호출 누락 의심 ({node.name})",
@@ -470,9 +529,9 @@ def run_audit(root: Path) -> dict[str, Any]:
         lines = fp.read_text(encoding="utf-8", errors="replace").splitlines() if fp.is_file() else []
         ep_line_txt = lines[ep["line"] - 1] if 1 <= ep["line"] <= len(lines) else f"def {ep['func_name']}()"
 
-        # C-1) DB 모델이 연결된 API인데 response_model/반환 타입 스키마 누락
+        # C-1) DB 모델이 연결된 API인데 response_model/반환 타입 스키마 누락 (204 No Content는 제외)
         has_model_trace = any(st["stage"] == "MODEL" for st in ep.get("trace", []))
-        if has_model_trace and ep["response"] in ("JSON 응답", "dict", "Any", ""):
+        if has_model_trace and ep["response"] in ("JSON 응답", "dict", "Any", "") and not _is_204_endpoint(ep, parsed_trees.get(rel)):
             add_finding(
                 "DES-001", "HIGH", "DESIGN",
                 f"응답 스키마(response_model) 미지정 API ({ep['method']} {ep['full_path']})",
@@ -535,7 +594,8 @@ def run_audit(root: Path) -> dict[str, Any]:
     for f in findings:
         by_sev[f["severity"]] = by_sev.get(f["severity"], 0) + 1
         by_cat[f["category"]] = by_cat.get(f["category"], 0) + 1
-        penalty += SEVERITY_WEIGHT.get(f["severity"], 2)
+        w = SEVERITY_WEIGHT.get(f["severity"], 2)
+        penalty += w if f.get("verdict") == "confirmed" else w // 2
         if f["lesson"]:
             by_lesson[f["lesson"]] = by_lesson.get(f["lesson"], 0) + 1
         if f["verdict"] == "suspected":

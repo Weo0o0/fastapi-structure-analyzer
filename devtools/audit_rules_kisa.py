@@ -8,48 +8,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+import audit_engine
 import codemap
+import rule_catalog
 
 
-WHAT = {
-    "SEC-001": "소스 코드나 설정 파일에 비밀 키가 직접 들어 있어 저장소를 읽는 사람이 악용할 수 있습니다.",
-    "SEC-003": "SQL 문장 안에 사용자가 보낸 글자가 그대로 섞여 들어가는 상태입니다.",
-    "SEC-010": "사용자가 보낸 이름으로 서버의 파일 경로를 만들면 `../`로 폴더 밖 파일(예: 설정 파일)을 열 수 있습니다.",
-    "SEC-011": "사용자 입력이 HTML에 그대로 섞이면 브라우저가 입력 속 `<script>`를 실행합니다.",
-    "SEC-012": "사용자가 올린 파일을 그대로 저장하면 서버에 실행 파일·거대한 파일이 쌓일 수 있습니다. content_type은 클라이언트가 위조할 수 있으므로 파일 내용도 확인해야 합니다.",
-    "SEC-013": "사용자가 보낸 글자가 셸 명령 문장에 들어가면 `;`·`|`로 다른 명령을 이어 붙여 실행할 수 있습니다.",
-    "SEC-014": "남의 번호(`/documents/2`)를 넣어도 내용이 나오는 문제(IDOR)입니다.",
-    "SEC-015": "비밀번호를 빠른 해시나 평문으로 저장하면 유출된 데이터에서 원래 비밀번호를 알아내기 쉽습니다.",
-    "SEC-016": "로그인 시도 제한이 없으면 비밀번호를 무한히 시도하는 무차별 대입이 가능합니다. IP 기준 제한에서 `request.client.host`는 프록시 뒤의 사용자를 구분하지 못할 수 있고, `X-Forwarded-For`는 위조될 수 있어 신뢰하는 프록시에서만 처리해야 합니다.",
-    "SEC-017": "서버 내부 오류 문구·스택트레이스·설정값이 응답에 그대로 나가면 공격자가 DB 종류·파일 경로·키 이름을 알아냅니다.",
-    "SEC-019": "클라이언트가 직접 보낸 `X-Forwarded-For` 값은 위조할 수 있으므로 요청 제한이나 접근 제어의 기준으로 그대로 믿으면 안 됩니다.",
-}
-FIX = {
-    "SEC-001": "비밀 값은 환경변수에서 읽고 이미 노출된 값은 즉시 교체하세요.",
-    "SEC-003": "`text(\"... WHERE title LIKE :q\"), {\"q\": value}`처럼 값을 바인딩하고 컬럼명은 허용 목록에서 고르세요.",
-    "SEC-010": "경로를 `resolve()`한 뒤 기준 폴더에 `is_relative_to()`인지 확인하고, `startswith()`는 사용하지 마세요.",
-    "SEC-011": "동적 HTML에는 `html.escape()`를 적용하거나 자동 이스케이프 템플릿을 사용하세요.",
-    "SEC-012": "확장자 허용 목록, 크기 제한, 매직 넘버를 확인하고 서버가 저장 이름을 생성하세요.",
-    "SEC-013": "셸을 끄고 명령과 인자를 리스트로 전달하며 입력은 형식 검증하세요.",
-    "SEC-014": "조회 시 소유자 조건을 함께 적용하고 권한이 없으면 자료가 없는 것처럼 404를 반환하세요.",
-    "SEC-015": "솔트가 포함된 Argon2, bcrypt 또는 PBKDF2 같은 느린 비밀번호 해시를 사용하세요.",
-    "SEC-016": "이메일과 IP별 실패 횟수를 기록하고 초과 시 429와 Retry-After를 반환하세요. 프록시 헤더는 신뢰하는 프록시에서만 처리하세요.",
-    "SEC-017": "응답에는 일반 오류 문구와 request_id만 넣고 상세 오류는 서버 로그에 남기세요.",
-    "SEC-019": "신뢰하는 프록시가 설정한 주소만 사용하고 앱에서는 검증된 `request.client.host`를 기준으로 삼으세요.",
-}
-FIX_EXAMPLES = {
-    "SEC-001": FIX["SEC-001"] + '\nSECRET_KEY = os.environ["SECRET_KEY"]',
-    "SEC-003": '바인딩으로 값을 전달하고, 정렬 컬럼은 허용 목록에서 고르세요.\nstmt = text("SELECT * FROM items WHERE title = :q")\ndb.execute(stmt, {"q": value})',
-    "SEC-010": '기준 폴더 밖으로 나가는 경로를 거부하세요.\npath = (BASE / name).resolve()\nif not path.is_relative_to(BASE.resolve()): raise HTTPException(404)',
-    "SEC-011": 'HTML에 넣기 전 사용자 입력을 이스케이프하세요.\nreturn HTMLResponse(html.escape(name))',
-    "SEC-012": '확장자·크기·파일 시그니처를 확인하고 서버가 저장 이름을 정하세요.\nif len(data) > MAX_SIZE: raise HTTPException(413)\nif not data.startswith(b"FAKE-PNG-SIGNATURE"): raise HTTPException(400)',
-    "SEC-013": '셸 문자열을 만들지 말고 명령과 인자를 분리해 전달하세요.\nsubprocess.run(["ping", "-c", "1", host], check=True)',
-    "SEC-014": '조회 조건에 소유자를 포함하고, 결과가 없으면 404를 반환하세요.\ndoc = db.query(Document).filter_by(id=doc_id, owner_id=user.id).first()\nif doc is None: raise HTTPException(404)',
-    "SEC-015": '사용자별 임의 솔트를 만들어 느린 비밀번호 해시와 함께 저장하세요.\ndigest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)',
-    "SEC-016": '시도 횟수를 제한하고 초과하면 재시도 대기 시간을 응답하세요.\nif attempts >= 5: raise HTTPException(429, headers={"Retry-After": "60"})',
-    "SEC-017": '응답에는 일반 문구만 보내고 상세 오류는 로그에 남기세요.\nreturn {"message": "요청을 처리하지 못했습니다.", "request_id": request_id}',
-    "SEC-019": '클라이언트가 보낸 헤더 대신 신뢰된 요청 정보를 사용하세요.\nclient_ip = request.client.host',
-}
+WHAT = rule_catalog.KISA_WHAT
+FIX = rule_catalog.KISA_FIX
+FIX_EXAMPLES = rule_catalog.KISA_FIX_EXAMPLES
 
 
 def names_in(node: ast.AST) -> set[str]:
@@ -60,7 +26,7 @@ def _text(node: ast.AST | None) -> str:
     return codemap.safe_unparse(node)
 
 
-def _tainted_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+def _raw_tainted_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     args = [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]
     out: set[str] = set()
     for arg in args:
@@ -73,6 +39,11 @@ def _tainted_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
         if re.search(r"\b(int|float|bool|UUID|date|datetime|Literal)\b|Enum", annotation):
             continue
         out.add(arg.arg)
+    return out
+
+
+def _tainted_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    out = _raw_tainted_params(fn)
     for _ in range(3):
         added=set()
         for n in ast.walk(fn):
@@ -128,6 +99,35 @@ def _emit(ctx: Any, rid: str, severity: str, title: str, line: int, risk: str, f
     ctx.add_finding(rid, severity, "SECURITY", title, ctx.rel, line, ctx.lines[line - 1] if 0 < line <= len(ctx.lines) else "", risk, fix or FIX_EXAMPLES[rid], what=WHAT[rid])
 
 
+def _is_dynamic_sql_expr(
+    value: ast.AST | None,
+    allowed: set[str],
+    constants: set[str],
+    literals: set[str],
+    tainted: set[str],
+    dynamic_vars: set[str],
+) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, ast.JoinedStr):
+        return not _is_allowlisted_fstring(value, allowed, constants, literals)
+    if isinstance(value, ast.BinOp) and isinstance(value.op, (ast.Add, ast.Mod)):
+        return True
+    if isinstance(value, ast.Call):
+        cname = _call_name(value)
+        if cname.endswith(".format"):
+            return True
+        if cname.split(".")[-1] == "text" and value.args:
+            a0 = value.args[0]
+            if _is_dynamic_sql_expr(a0, allowed, constants, literals, tainted, dynamic_vars):
+                return True
+            if isinstance(a0, ast.Name) and a0.id in dynamic_vars:
+                return True
+            if _expr_tainted(a0, tainted) and not (isinstance(a0, ast.JoinedStr) and _is_allowlisted_fstring(a0, allowed, constants, literals)):
+                return True
+    return False
+
+
 def _rule_sql(ctx: Any) -> None:
     constants: set[str] = set()
     allowed: set[str] = set()
@@ -145,12 +145,16 @@ def _rule_sql(ctx: Any) -> None:
     for fn in _functions(ctx.tree):
         tainted = _tainted_params(fn)
         dynamic_vars: set[str] = set()
+        for _ in range(2):
+            for n in ast.walk(fn):
+                if isinstance(n, (ast.Assign, ast.AnnAssign)):
+                    targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                    if _is_dynamic_sql_expr(n.value, allowed, constants, literals, tainted, dynamic_vars):
+                        dynamic_vars.update(t.id for t in targets if isinstance(t, ast.Name))
+                elif isinstance(n, ast.AugAssign) and isinstance(n.op, ast.Add) and isinstance(n.target, ast.Name):
+                    if _is_dynamic_sql_expr(n.value, allowed, constants, literals, tainted, dynamic_vars) or _expr_tainted(n.value, tainted):
+                        dynamic_vars.add(n.target.id)
         for n in ast.walk(fn):
-            if isinstance(n, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                value = n.value
-                targets = n.targets if isinstance(n, ast.Assign) else [n.target]
-                if isinstance(value, (ast.JoinedStr, ast.BinOp, ast.Call)) and any(isinstance(t, ast.Name) for t in targets):
-                    dynamic_vars.update(t.id for t in targets if isinstance(t, ast.Name))
             if not isinstance(n, ast.Call): continue
             name = _call_name(n).split(".")[-1]
             if name not in ("execute", "executemany", "text", "raw", "exec_driver_sql") or not n.args: continue
@@ -186,31 +190,89 @@ def _rule_secret(ctx: Any) -> None:
     for node in ctx.tree.body:
         if not isinstance(node,ast.ClassDef) or not any("BaseSettings" in _text(b) for b in node.bases): continue
         for item in node.body:
-            if isinstance(item,ast.AnnAssign) and isinstance(item.target,ast.Name) and re.search(r"password|passwd|pwd|secret|api_?key|jwt_?secret|private_?key|access_?key|client_?secret",item.target.id,re.I) and isinstance(item.value,ast.Constant) and isinstance(item.value.value,str) and item.value.value.strip() and len(item.value.value.strip())>=4 and item.value.value.strip().lower() not in ("none","null","true","false","changeme_example","[masked]") and not item.value.value.strip().lower().startswith(("your_","example")):
+            if isinstance(item,ast.AnnAssign) and isinstance(item.target,ast.Name) and re.search(r"password|passwd|pwd|secret|api_?key|jwt_?secret|private_?key|access_?key|client_?secret",item.target.id,re.I) and isinstance(item.value,ast.Constant) and isinstance(item.value.value,str) and not audit_engine._is_placeholder_secret(item.value.value):
                 _emit(ctx,"SEC-001","CRITICAL",f"민감 시크릿 하드코딩 ({item.target.id})",item.lineno,"설정 클래스의 기본 시크릿이 소스에 포함되어 유출될 수 있습니다.",fix=FIX_EXAMPLES["SEC-001"])
+
+
+_PATH_SAN = ("basename", "secure_filename", ".name", "int", "float", "bool", "len", "uuid.UUID")
+_UUID_CALLS = {"uuid4", "uuid1", "uuid3", "uuid5", "token_hex", "token_urlsafe"}
+_PATH_METHOD_SINKS = {"read_text", "read_bytes", "write_text", "write_bytes", "unlink"}
+_PATH_ARG_SINKS = {"FileResponse", "open", "send_file", "remove", "rename", "copy", "copyfile", "move"}
+
+
+def _is_uuid_generated_name(node: ast.AST | None) -> bool:
+    if node is None or (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)):
+        return False
+    return any(isinstance(c, ast.Call) and _call_name(c).split(".")[-1] in _UUID_CALLS for c in ast.walk(node))
+
+
+def _fullmatch_guarded_vars(fn: ast.AST) -> set[str]:
+    guarded: set[str] = set()
+    for n in ast.walk(fn):
+        if not isinstance(n, ast.If):
+            continue
+        calls = [c for c in ast.walk(n.test) if isinstance(c, ast.Call) and _call_name(c).split(".")[-1] == "fullmatch"]
+        if not calls:
+            continue
+        is_neg = isinstance(n.test, ast.UnaryOp) and isinstance(n.test.op, ast.Not)
+        exits = any(isinstance(s, (ast.Raise, ast.Return)) for s in n.body)
+        if not is_neg or exits:
+            for c in calls:
+                for a in c.args:
+                    if isinstance(a, ast.Name):
+                        guarded.add(a.id)
+    return guarded
 
 
 def _rule_path(ctx: Any) -> None:
     allowlists={n.targets[0].id for n in ctx.tree.body if isinstance(n,ast.Assign) and isinstance(n.value,ast.Dict) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name)}
+    full_src = "\n".join(ctx.lines)
+    safe_helpers: set[str] = set(getattr(ctx, "safe_path_helpers", ()))
+    for h in _functions(ctx.tree):
+        h_src = ast.get_source_segment(full_src, h) or ""
+        if re.search(r"\.resolve\(\).*is_relative_to|commonpath", h_src, re.S):
+            safe_helpers.add(h.name)
     for fn in _functions(ctx.tree):
-        tainted = _tainted_params(fn)
+        tainted = _raw_tainted_params(fn) - _fullmatch_guarded_vars(fn)
         aliases: set[str] = set()
-        src = ast.get_source_segment("\n".join(ctx.lines), fn) or ""
+        src = ast.get_source_segment(full_src, fn) or ""
         safe = bool(re.search(r"\.resolve\(\).*is_relative_to|commonpath|secure_filename|basename", src, re.S))
+        for _ in range(3):
+            for n in ast.walk(fn):
+                if not isinstance(n, (ast.Assign, ast.AnnAssign)) or n.value is None:
+                    continue
+                val = n.value
+                targets = [t.id for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)]
+                if not targets:
+                    continue
+                allowlisted = isinstance(val, ast.Subscript) and isinstance(val.value, ast.Name) and val.value.id in allowlists
+                helper_guarded = isinstance(val, ast.Call) and _call_name(val).split(".")[-1] in safe_helpers
+                uuid_gen = _is_uuid_generated_name(val)
+                val_tainted = _expr_tainted(val, tainted, _PATH_SAN) or (
+                    isinstance(val, ast.Call) and _call_name(val).endswith("join") and _expr_tainted(val, tainted)
+                )
+                if allowlisted or helper_guarded or uuid_gen or not val_tainted:
+                    tainted.difference_update(targets)
+                    aliases.difference_update(targets)
+                else:
+                    tainted.update(targets)
+                    aliases.update(targets)
         for n in ast.walk(fn):
-            if isinstance(n, (ast.Assign, ast.AnnAssign)):
-                val=n.value; targets=n.targets if isinstance(n, ast.Assign) else [n.target]
-                allowlisted=isinstance(val,ast.Subscript) and isinstance(val.value,ast.Name) and val.value.id in allowlists
-                if not allowlisted and (_expr_tainted(val, tainted, ("basename", "secure_filename", ".name", "int", "float", "bool", "len", "uuid.UUID")) or (isinstance(val, ast.Call) and _call_name(val).endswith("join") and _expr_tainted(val, tainted))):
-                    aliases.update(t.id for t in targets if isinstance(t, ast.Name))
-            if isinstance(n, ast.Call):
-                name=_call_name(n)
-                sink = name.split(".")[-1] in {"FileResponse", "open", "read_text", "read_bytes", "write_text", "write_bytes", "unlink", "send_file", "remove", "rename", "copy", "copyfile", "move"}
-                if not sink or not n.args: continue
-                arg=n.args[-1] if name.endswith(("copy", "copyfile", "move", "rename")) else n.args[0]
-                if safe or not (_expr_tainted(arg, tainted,("basename","secure_filename",".name")) or bool(names_in(arg)&aliases)): continue
-                if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Div) and not _expr_tainted(arg.right, tainted): continue
-                _emit(ctx,"SEC-010","HIGH",f"경로 조작 의심 — 사용자 입력이 파일 경로에 들어갑니다 ({fn.name})",n.lineno,"입력 파일명이 기준 폴더 밖의 파일을 가리킬 수 있습니다.")
+            if not isinstance(n, ast.Call):
+                continue
+            name = _call_name(n)
+            short = name.split(".")[-1]
+            if short in _PATH_METHOD_SINKS and isinstance(n.func, ast.Attribute):
+                arg = n.func.value
+            elif short in _PATH_ARG_SINKS and n.args:
+                arg = n.args[-1] if name.endswith(("copy", "copyfile", "move", "rename")) else n.args[0]
+            else:
+                continue
+            if safe or not (_expr_tainted(arg, tainted, ("basename", "secure_filename", ".name")) or bool(names_in(arg) & aliases)):
+                continue
+            if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Div) and not _expr_tainted(arg.right, tainted, ("basename", "secure_filename", ".name")):
+                continue
+            _emit(ctx,"SEC-010","HIGH",f"경로 조작 의심 — 사용자 입력이 파일 경로에 들어갑니다 ({fn.name})",n.lineno,"입력 파일명이 기준 폴더 밖의 파일을 가리킬 수 있습니다.")
 
 
 def _rule_xss(ctx: Any) -> None:
@@ -367,15 +429,21 @@ RULES=( _rule_secret,_rule_sql,_rule_path,_rule_xss,_rule_upload,_rule_command,_
 
 
 def _test_file(rel: str) -> bool:
-    parts=Path(rel).parts
-    name=Path(rel).name
-    return any(p in ("tests","test") for p in parts) or name.startswith("test_") or name.endswith("_test.py") or name=="conftest.py"
+    return audit_engine._is_test_or_tool_file(rel)
 
 
 def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any]) -> None:
     root=root.resolve()
-    for rel,tree,lines in _parse_project(root,proj):
-        ctx=SimpleNamespace(rel=rel,tree=tree,lines=lines,add_finding=add_finding)
+    parsed = list(_parse_project(root, proj))
+    safe_path_helpers: set[str] = set()
+    for _, tree, lines in parsed:
+        src_all = "\n".join(lines)
+        for h in _functions(tree):
+            h_src = ast.get_source_segment(src_all, h) or ""
+            if re.search(r"\.resolve\(\).*is_relative_to|commonpath", h_src, re.S) and any(isinstance(s, ast.Return) for s in ast.walk(h)):
+                safe_path_helpers.add(h.name)
+    for rel,tree,lines in parsed:
+        ctx=SimpleNamespace(rel=rel,tree=tree,lines=lines,add_finding=add_finding,safe_path_helpers=safe_path_helpers)
         for rule in RULES:
             try: rule(ctx)
             except Exception: continue
@@ -386,11 +454,13 @@ def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any])
             dirnames[:]=[d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info") and not (Path(dirpath)/d).is_symlink() and codemap._inside_root(Path(dirpath)/d,root)]
             depth=len(Path(dirpath).relative_to(root).parts)
             for filename in filenames:
-                if filename!="alembic.ini" or depth>3: continue
+                if not filename.endswith(".ini") or depth>3: continue
                 path=Path(dirpath)/filename
                 if not codemap._inside_root(path,root) or path.stat().st_size>1_000_000: continue
+                rel_ini = path.resolve().relative_to(root).as_posix()
+                if _test_file(rel_ini): continue
                 for lineno,line in enumerate(path.read_text(encoding="utf-8",errors="replace").splitlines(),1):
-                    m=re.search(r"^\s*sqlalchemy\.url\s*=\s*[^\s:]+://[^:/\s]+:([^@\s]+)@",line,re.I)
-                    if m and not re.search(r"%\(|\$\{",m.group(1)):
-                        add_finding("SEC-001","CRITICAL","SECURITY","DB 접속 주소에 비밀번호 직접 포함","alembic.ini",lineno,line,"DB 접속 URI의 비밀번호가 설정 파일에 평문으로 포함되어 있습니다.",FIX_EXAMPLES["SEC-001"],what=WHAT["SEC-001"])
+                    m=re.search(r"^\s*sqlalchemy\.url\s*=\s*([^\s:]+://[^:/\s]+:([^@\s]+)@\S*)",line,re.I)
+                    if m and not re.search(r"%\(|\$\{",m.group(2)) and not audit_engine._is_placeholder_secret(m.group(1)):
+                        add_finding("SEC-001","CRITICAL","SECURITY","DB 접속 주소에 비밀번호 직접 포함",rel_ini,lineno,line,"DB 접속 URI의 비밀번호가 설정 파일에 평문으로 포함되어 있습니다.",FIX_EXAMPLES["SEC-001"],what=WHAT["SEC-001"])
     except Exception: pass

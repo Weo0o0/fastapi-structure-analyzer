@@ -481,8 +481,14 @@ def _parse_all(files: dict[str, tuple[Path, bool]], warnings: list[str]) -> dict
     return mods
 
 
-def _note(id_: str, title: str, file: str, line: int, what: str, why: str, fix: str, lesson: str) -> dict[str, Any]:
-    return {"id": id_, "suspected": True, "title": title, "file": file, "line": line, "what": what, "why": why, "fix": fix, "lesson": lesson}
+def _note(id_: str, title: str, file: str, line: int, what: str, why: str, fix: str | None = None, lesson: str | None = None) -> dict[str, Any]:
+    import rule_catalog
+    return {
+        "id": id_, "suspected": True, "title": title, "file": file, "line": line, "what": what, "why": why,
+        "fix": fix if fix is not None else rule_catalog.get_fix(id_),
+        "lesson": lesson if lesson is not None else rule_catalog.get_lesson(id_),
+        "caveat": rule_catalog.get_caveat(id_),
+    }
 
 
 def _build(root: Path, routes: list[dict[str, Any]], codemap: Any, warnings: list[str]) -> dict[str, Any]:
@@ -567,22 +573,19 @@ def _build(root: Path, routes: list[dict[str, Any]], codemap: Any, warnings: lis
             notes.append(_note(
                 "TST-001", "의존성 오버라이드를 정리하지 않음(의심)", o["file"], o["line"],
                 "app.dependency_overrides 로 바꿔치기한 의존성을 테스트가 끝난 뒤 되돌리지 않았습니다.",
-                "다른 테스트가 같은 앱을 쓰므로 바뀐 상태가 이어져 결과가 오염될 수 있습니다(의심).",
-                "픽스처의 yield 뒤나 finally 에서 app.dependency_overrides.clear() 를 호출하세요.", "P23"))
+                "다른 테스트가 같은 앱을 쓰므로 바뀐 상태가 이어져 결과가 오염될 수 있습니다(의심)."))
     for t in tests:
         if not t["has_assert"]:
             notes.append(_note(
                 "TST-002", "호출만 하고 확인하지 않는 테스트 의심", t["file"], t["line"],
                 f"{t['func']} 에 assert · pytest.raises · self.assert* 가 하나도 없습니다.",
-                "응답을 확인하지 않으면 API가 망가져도 테스트가 통과합니다(의심).",
-                "assert response.status_code == 200 처럼 기대하는 결과를 한 줄 이상 확인하세요.", "P24"))
+                "응답을 확인하지 않으면 API가 망가져도 테스트가 통과합니다(의심)."))
     db_route = next((r for r in routes if any(DB_DEP_RE.search(p.get("default", "")) for p in r.get("params", []))), None)
     if db_route and tests and not overrides:
         notes.append(_note(
             "TST-003", "테스트가 운영(또는 개발) DB를 건드릴 수 있음(의심)", db_route["file"], db_route["line"],
             "라우트가 Depends(get_db) 로 DB를 받는데 프로젝트 어디에도 dependency_overrides 가 없습니다.",
-            "테스트가 실제 DB 파일에 쓰고 지울 수 있어 운영 데이터가 망가질 수 있습니다(의심).",
-            "테스트 전용 DB(sqlite 메모리 등)로 get_db 를 app.dependency_overrides 로 바꿔치기하세요.", "P23"))
+            "테스트가 실제 DB 파일에 쓰고 지울 수 있어 운영 데이터가 망가질 수 있습니다(의심)."))
 
     return _result(routes, tests, fixtures, overrides, unmatched, notes, warnings, test_files)
 
