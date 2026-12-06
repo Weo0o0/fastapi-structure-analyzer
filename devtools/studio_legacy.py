@@ -34,6 +34,7 @@ import audit_engine
 import auth_matrix
 import contract_engine
 import db_diff
+import diagnosis_report
 import envflow_engine
 import live_errors
 import loglevel_engine
@@ -64,6 +65,16 @@ def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_bytes(self, body: bytes, content_type: str, status: int = 200, extra_headers: dict[str, str] | None = None):
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -185,6 +196,31 @@ def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
 
             if parsed.path == "/api/audit":
                 self._send_json(audit_engine.run_audit(root))
+                return
+
+            if parsed.path == "/api/diagnosis_report":
+                fmt, scope, download = (qs.get("format", ["json"])[0], qs.get("scope", ["security"])[0], qs.get("download", ["0"])[0])
+                if fmt not in ("json", "csv", "md"):
+                    self._send_json({"error": "format은 json, csv, md 중 하나여야 합니다."}, status=400)
+                    return
+                if scope not in ("security", "all"):
+                    self._send_json({"error": "scope는 security 또는 all이어야 합니다."}, status=400)
+                    return
+                if download not in ("0", "1"):
+                    self._send_json({"error": "download는 0 또는 1이어야 합니다."}, status=400)
+                    return
+                meta, rows = diagnosis_report.build_rows(root, scope)
+                if fmt == "json":
+                    self._send_json({"meta": meta, "columns": diagnosis_report.COLUMNS, "rows": rows})
+                    return
+                if fmt == "csv":
+                    body, content_type, filename = diagnosis_report.render_csv(rows), "text/csv; charset=utf-8", "diagnosis-report.csv"
+                else:
+                    body, content_type, filename = diagnosis_report.render_markdown(meta, rows).encode("utf-8"), "text/markdown; charset=utf-8", "diagnosis-report.md"
+                headers = {"X-Content-Type-Options": "nosniff"}
+                if download == "1":
+                    headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+                self._send_bytes(body, content_type, extra_headers=headers)
                 return
 
             if parsed.path == "/api/alembic":
