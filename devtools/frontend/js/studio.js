@@ -18,6 +18,8 @@ document.addEventListener("click", (e) => {
   if (ruleToggle && !e.target.closest(".lesson-chip")) { toggleRule(ruleToggle.dataset.ruleToggle); return; }
   const ruleCat = e.target.closest("[data-rule-cat]");
   if (ruleCat) { setRulesCategory(ruleCat.dataset.ruleCat); return; }
+  const clip = e.target.closest("[data-clip]");
+  if (clip) { clip.classList.toggle("open"); return; }
   const link = e.target.closest("[data-jump]");
   if (!link) return;
   if (link.closest("#auditBg")) closeStudioModal("auditBg");
@@ -28,6 +30,17 @@ document.addEventListener("click", (e) => {
 document.addEventListener("input", (e) => {
   const search = e.target.closest("#rulesSearch");
   if (search) setRulesQuery(search.value);
+});
+
+document.addEventListener("keydown", (e) => {
+  const ruleHead = e.target.closest("[data-rule-toggle]");
+  if (ruleHead && !e.target.closest(".lesson-chip") && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    toggleRule(ruleHead.dataset.ruleToggle);
+    return;
+  }
+  const clip = e.target.closest("[data-clip]");
+  if (clip && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); clip.classList.toggle("open"); }
 });
 
 function closeStudioModal(id) {
@@ -68,9 +81,11 @@ function accessSummary(ep) {
   const text = ep && ep.access_summary;
   if (!text) return "";
   const file = ep.access_file;
-  if (!file) return `<div class="access-summary">${esc(text)}</div>`;
   const line = Number(ep.access_line) || 1;
-  return `<div class="access-summary" data-jump="${esc(file)}" data-line="${line}">${esc(text)}</div>`;
+  const jumpAttr = file ? ` data-jump="${esc(file)}" data-line="${line}"` : "";
+  const body = `<div class="access-summary"${jumpAttr}>${esc(text)}</div>`;
+  if (String(text).length <= 32) return body;
+  return `<div class="access-row">${body}<button type="button" class="access-toggle" data-access-toggle="1" aria-expanded="false">더 보기</button></div>`;
 }
 
 function copyStudioText(txt, msg = "클립보드에 복사했습니다.") {
@@ -79,12 +94,54 @@ function copyStudioText(txt, msg = "클립보드에 복사했습니다.") {
   }
 }
 
-/* ================== [NEW] API 심층분석 4탭 모달 ================== */
+/* ================== API 심층 분석 모달 ================== */
 let DEEP_TAB = "auth";
 let DEEP_CACHE = {};
 let AUTH_FILTER = "ALL";
 let CONTRACT_QUERY = "";
 let CONTRACT_CATEGORY = "ALL";
+const DEEP_SEV_KO = { CRITICAL: "치명", HIGH: "높음", MEDIUM: "중간", LOW: "낮음" };
+
+function deepSevLabel(sev) {
+  const key = String(sev || "").toUpperCase();
+  return DEEP_SEV_KO[key] || String(sev || "");
+}
+
+function renderClipText(raw, limit = 48) {
+  const text = String(raw || "");
+  if (text.length <= limit) return `<span class="mono text-path">${esc(text)}</span>`;
+  return `<div class="env-clip-row"><span class="env-clip mono text-path">${esc(text)}</span><button type="button" class="access-toggle" data-clip-toggle="1" aria-expanded="false">더 보기</button></div>`;
+}
+
+document.addEventListener("click", (e) => {
+  const accessBtn = e.target.closest("[data-access-toggle]");
+  if (accessBtn) {
+    const row = accessBtn.closest(".access-row");
+    const target = row && row.querySelector(".access-summary");
+    if (target) {
+      const opened = target.classList.toggle("open");
+      accessBtn.setAttribute("aria-expanded", opened ? "true" : "false");
+      accessBtn.textContent = opened ? "접기" : "더 보기";
+    }
+    return;
+  }
+  const clipBtn = e.target.closest("[data-clip-toggle]");
+  if (clipBtn) {
+    const row = clipBtn.closest(".env-clip-row");
+    const target = row && row.querySelector(".env-clip");
+    if (target) {
+      const opened = target.classList.toggle("open");
+      clipBtn.setAttribute("aria-expanded", opened ? "true" : "false");
+      clipBtn.textContent = opened ? "접기" : "더 보기";
+    }
+    return;
+  }
+  const jumpEl = e.target.closest("[data-jump]");
+  if (jumpEl) {
+    if (jumpEl.closest("#deepBg")) closeStudioModal("deepBg");
+    if (jumpEl.closest("#liveErrBg")) closeStudioModal("liveErrBg");
+  }
+});
 
 function openDeepAnalysis(tab = "auth") {
   document.getElementById("deepBg").classList.add("open");
@@ -105,7 +162,7 @@ async function loadDeepTab(tab, force = false) {
     envflow: "/api/env_flow",
   };
   if (force || !DEEP_CACHE[tab]) {
-    body.innerHTML = `<div style="text-align:center;padding:40px;color:var(--muted);">분석 데이터를 불러오는 중...</div>`;
+    body.innerHTML = `<div class="empty-state">분석 데이터를 불러오는 중...</div>`;
     const res = await fetch(apiMap[tab]);
     DEEP_CACHE[tab] = await res.json();
   }
@@ -133,57 +190,65 @@ function renderDeepTab() {
   if (DEEP_TAB === "testmap") { renderTestMap(d, body); return; }
   if (DEEP_TAB === "envflow") { renderEnvFlow(d, body); return; }
 
-  /* --- 탭 1: ① 인증·인가 매트릭스 --- */
+  /* --- 탭 1: 1. 인증·인가 매트릭스 --- */
   if (DEEP_TAB === "auth") {
     const s = d.summary;
     const st = d.security_stack;
     const rows = d.endpoints.filter(e => AUTH_FILTER === "ALL" || e.level === AUTH_FILTER);
+    const stackItems = [
+      ...st.schemes.map(x => x.scheme),
+      ...st.token_libs,
+      ...st.hashing,
+    ];
 
     body.innerHTML = `
-      <div class="score-hero">
+      <div class="sec-head" style="margin-bottom:var(--space-3);">
         <div>
-          <strong style="font-size:14.5px;color:#fff;"> 전체 API 접근제어(AuthN / AuthZ) 현황</strong>
-          <div style="font-size:12px;color:var(--muted);margin-top:4px;">
-            전체 <b>${s.total}</b> · 공개 <b>${s.public}</b> · 로그인필수(401) <b style="color:#ffe57f;">${s.auth_required}</b> · 권한/소유자(403) <b style="color:#f5b3ff;">${s.rbac_or_owner}</b>
-          </div>
-          <div style="margin-top:7px;display:flex;gap:5px;flex-wrap:wrap;">
-            ${st.schemes.map(x => `<span class="mini-chip" style="border-color:var(--cyan);color:#8beeff;"> ${esc(x.scheme)}</span>`).join("")}
-            ${st.token_libs.map(x => `<span class="mini-chip" style="border-color:var(--purple);color:#f5b3ff;"> ${esc(x)}</span>`).join("")}
-            ${st.hashing.map(x => `<span class="mini-chip" style="border-color:var(--green);color:#8dffbe;"> ${esc(x)}</span>`).join("")}
-            ${d.login_endpoints.map(le => `<button class="btn btn-sandbox" style="padding:2px 8px;font-size:11px;" onclick="closeStudioModal('deepBg'); openSandbox('${esc(le.id)}');"> 로그인 토큰 발급 (${esc(le.full_path)})</button>`).join("")}
+          <div class="sec-head-title">API 접근 제어 현황</div>
+          <div class="sec-head-desc">
+            전체 ${s.total} · 공개 ${s.public} · 로그인 필요(401) <span style="color:var(--gold);font-weight:600;">${s.auth_required}</span> · 권한/소유자(403) <span style="color:var(--purple);font-weight:600;">${s.rbac_or_owner}</span>
           </div>
         </div>
         <div class="seg-toggle">
           <button class="seg-btn ${AUTH_FILTER==='ALL'?'active':''}" onclick="setAuthFilter('ALL')">전체 (${s.total})</button>
-          <button class="seg-btn ${AUTH_FILTER==='PUBLIC'?'active':''}" onclick="setAuthFilter('PUBLIC')"> 공개 (${s.public})</button>
-          <button class="seg-btn ${AUTH_FILTER==='AUTH_REQUIRED'?'active':''}" onclick="setAuthFilter('AUTH_REQUIRED')"> 401 (${s.auth_required})</button>
-          <button class="seg-btn ${AUTH_FILTER==='RBAC_OR_OWNER'?'active':''}" onclick="setAuthFilter('RBAC_OR_OWNER')"> 403 (${s.rbac_or_owner})</button>
+          <button class="seg-btn ${AUTH_FILTER==='PUBLIC'?'active':''}" onclick="setAuthFilter('PUBLIC')">공개 (${s.public})</button>
+          <button class="seg-btn ${AUTH_FILTER==='AUTH_REQUIRED'?'active':''}" onclick="setAuthFilter('AUTH_REQUIRED')">401 (${s.auth_required})</button>
+          <button class="seg-btn ${AUTH_FILTER==='RBAC_OR_OWNER'?'active':''}" onclick="setAuthFilter('RBAC_OR_OWNER')">403 (${s.rbac_or_owner})</button>
         </div>
       </div>
 
+      ${(stackItems.length || d.login_endpoints.length) ? `
+        <details class="disclose" style="margin-bottom:var(--space-3);">
+          <summary>인증 방식 · 토큰 발급 (${stackItems.length ? esc(stackItems.slice(0, 3).join(" · ")) : "구성 보기"})</summary>
+          <div class="disclose-body">
+            ${stackItems.length ? `<div style="margin-bottom:var(--space-2);color:var(--muted);">감지된 구성: <span style="color:var(--text);">${esc(stackItems.join(" · "))}</span></div>` : ""}
+            ${d.login_endpoints.length ? `<div style="display:flex;gap:var(--space-2);flex-wrap:wrap;">${d.login_endpoints.map(le => `<button class="btn btn-ghost" style="padding:var(--space-1) var(--space-2);font-size:var(--fs-meta);" onclick="closeStudioModal('deepBg'); openSandbox('${esc(le.id)}');">로그인 토큰 발급 (${esc(le.full_path)})</button>`).join("")}</div>` : ""}
+          </div>
+        </details>` : ""}
+
       ${d.warnings.length ? `
-        <div class="sec-box" style="border-color:rgba(255,145,0,0.5);">
-          <div class="sec-title"><span style="color:#ffd180;"> 공개 쓰기(POST/PUT/PATCH/DELETE) API 점검 (${d.warnings.length}건)</span></div>
+        <div class="sec-box" style="border-color:var(--gold);">
+          <div class="sec-title"><span style="color:var(--gold);">공개 쓰기(POST/PUT/PATCH/DELETE) API 점검 (${d.warnings.length}건)</span></div>
           ${d.warnings.map(w => `
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;padding:4px 0;border-bottom:1px solid #1e2a3c;">
+            <div class="deep-sub-row">
               <span>• ${esc(w.message)}</span>
               <span class="line-jump mono" onclick="closeStudioModal('deepBg'); jumpCode('${esc(w.file)}', ${w.line});">${esc(w.file)}:${w.line}</span>
             </div>
           `).join("")}
         </div>` : ""}
 
-      <div class="sec-box">
+      <div class="sec-box" style="overflow-x:auto;">
         <table class="mini-table">
           <thead><tr><th>API</th><th>접근 등급</th><th>감지된 근거 (Depends / 401·403 / 소유자 검사)</th><th>동작</th></tr></thead>
           <tbody>
             ${rows.map(ep => `
               <tr>
-                <td><div class="mono" style="white-space:nowrap;"><b style="color:var(--cyan);">${esc(ep.method)}</b> ${esc(ep.full_path)}</div>${accessSummary(ep)}</td>
-                <td style="white-space:nowrap;"><span class="sev-pill auth-${esc(ep.level)}">${esc(ep.level_label)}</span></td>
-                <td style="font-size:11.5px;color:#cbd5e1;">${esc(ep.reasons.join(" · "))}</td>
+                <td style="max-width:340px;"><div class="mono text-path"><b style="color:var(--accent);font-weight:600;">${esc(ep.method)}</b> ${esc(ep.full_path)}</div>${accessSummary(ep)}</td>
+                <td style="white-space:nowrap;"><span class="mini-chip auth-${esc(ep.level)}">${esc(ep.level_label)}</span></td>
+                <td style="font-size:var(--fs-desc);color:var(--muted);">${esc(ep.reasons.join(" · "))}</td>
                 <td style="white-space:nowrap;">
-                  <button class="btn" style="padding:2px 6px;font-size:11px;" onclick="closeStudioModal('deepBg'); jumpCode('${esc(ep.file)}', ${ep.line});">코드</button>
-                  <button class="btn btn-sandbox" style="padding:2px 6px;font-size:11px;" onclick="closeStudioModal('deepBg'); openSandbox('${esc(ep.id)}');">테스트</button>
+                  <button class="btn btn-ghost" style="padding:2px var(--space-2);font-size:var(--fs-meta);" onclick="closeStudioModal('deepBg'); jumpCode('${esc(ep.file)}', ${ep.line});">코드</button>
+                  <button class="btn btn-ghost" style="padding:2px var(--space-2);font-size:var(--fs-meta);" onclick="closeStudioModal('deepBg'); openSandbox('${esc(ep.id)}');">테스트</button>
                 </td>
               </tr>
             `).join("")}
@@ -194,7 +259,7 @@ function renderDeepTab() {
     return;
   }
 
-  /* --- 탭 2: ② 미들웨어·전역 예외 + ③ API 계약서 --- */
+  /* --- 탭 2: 2. 미들웨어·전역 예외 + API 계약서 --- */
   if (DEEP_TAB === "contract") {
     const p = d.pipeline;
     const categoryCounts = d.contracts.reduce((counts, c) => {
@@ -209,25 +274,33 @@ function renderDeepTab() {
     );
 
     body.innerHTML = `
-      <div class="sec-title"><span> 전체 HTTP 요청/응답 파이프라인 관문</span><span>미들웨어 ${p.middlewares.length} · 전역 예외처리기 ${p.exception_handlers.length} · 정적 마운트 ${p.static_mounts.length}</span></div>
+      <div class="sec-head" style="margin-bottom:var(--space-2);">
+        <div>
+          <div class="sec-head-title">HTTP 요청·응답 파이프라인</div>
+          <div class="sec-head-desc">미들웨어 ${p.middlewares.length} · 전역 예외처리기 ${p.exception_handlers.length} · 정적 마운트 ${p.static_mounts.length}</div>
+        </div>
+      </div>
       <div class="pipe-row">
         ${p.stages.map(st => `
           <div class="pipe-box">
-            <div style="font-size:12.5px;font-weight:800;color:#fff;margin-bottom:4px;">${st.order}. ${esc(st.name)}</div>
-            <div style="font-size:11px;color:var(--muted);line-height:1.45;">${esc(st.desc)}</div>
-            ${st.items.length ? `<div style="margin-top:6px;">${st.items.map(it => `<div class="line-jump mono" style="display:block;margin-top:4px;" onclick="closeStudioModal('deepBg'); jumpCode('${esc(it.file)}', ${it.line});">${esc(it.name || it.exception)} <small style="color:var(--muted);">(${esc(it.file)}:${it.line})</small></div>`).join("")}</div>` : ""}
+            <div style="font-size:var(--fs-body);font-weight:600;color:var(--text);margin-bottom:var(--space-1);">${st.order}. ${esc(st.name)}</div>
+            <div style="font-size:var(--fs-desc);color:var(--muted);line-height:1.55;">${esc(st.desc)}</div>
+            ${st.items.length ? `<div style="margin-top:var(--space-2);">${st.items.map(it => `<div class="line-jump mono" style="display:block;margin-top:var(--space-1);" onclick="closeStudioModal('deepBg'); jumpCode('${esc(it.file)}', ${it.line});">${esc(it.name || it.exception)} <small style="color:var(--muted);">(${esc(it.file)}:${it.line})</small></div>`).join("")}</div>` : ""}
           </div>
         `).join("")}
       </div>
 
       ${(p.lifespans.length || p.static_mounts.length) ? `
-        <div class="sec-box" style="display:flex;gap:14px;flex-wrap:wrap;font-size:11.5px;">
-          ${p.lifespans.map(l => `<span> <b>Lifespan:</b> <span class="mono" style="color:var(--cyan);">${esc(l.name)}</span> (${esc(l.file)}:${l.line})</span>`).join("")}
-          ${p.static_mounts.map(m => `<span> <b>정적 마운트:</b> <span class="mono" style="color:#69f0ae;">${esc(m.path)}</span> → ${esc(m.target)}</span>`).join("")}
+        <div class="sec-box" style="display:flex;gap:var(--space-4);flex-wrap:wrap;font-size:var(--fs-desc);">
+          ${p.lifespans.map(l => `<span><b style="font-weight:600;">Lifespan:</b> <span class="mono" style="color:var(--accent);">${esc(l.name)}</span> (${esc(l.file)}:${l.line})</span>`).join("")}
+          ${p.static_mounts.map(m => `<span><b style="font-weight:600;">정적 마운트:</b> <span class="mono" style="color:var(--green);">${esc(m.path)}</span> → ${esc(m.target)}</span>`).join("")}
         </div>` : ""}
 
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin:10px 0;">
-        <strong style="font-size:13.5px;color:#fff;"> API 계약서 목록 (${contracts.length}/${d.contracts.length})</strong>
+      <div class="sec-head" style="margin:var(--space-3) 0;">
+        <div>
+          <div class="sec-head-title">API 계약서 목록 (${contracts.length}/${d.contracts.length})</div>
+          <div class="sec-head-desc">상태 코드를 클릭하면 해당 예외·반환 줄로 이동합니다.</div>
+        </div>
         <div class="contract-toolbar">
           <select class="api-select" aria-label="API 종류 선택" id="contractCategory" onchange="setContractCategory(this.value)">
             <option value="ALL" ${CONTRACT_CATEGORY === "ALL" ? "selected" : ""}>전체 (${d.contracts.length})</option>
@@ -237,27 +310,22 @@ function renderDeepTab() {
         </div>
       </div>
 
-      ${contracts.map(c => {
-        const paramTags = [];
+      ${contracts.length ? contracts.map(c => {
+        const paramRows = [];
         ["path","query","body","header","cookie","form","file"].forEach(k => {
-          c.inputs[k].forEach(it => paramTags.push(`<span class="mini-chip mono"><b style="color:var(--cyan);">${k.toUpperCase()}</b> ${esc(it.name)}: ${esc(it.type)}</span>`));
+          c.inputs[k].forEach(it => paramRows.push(`<div class="mono" style="font-size:var(--fs-desc);color:var(--text);"><span style="color:var(--accent);font-weight:600;">${k.toUpperCase()}</span> ${esc(it.name)}: <span style="color:var(--muted);">${esc(it.type)}</span></div>`));
         });
         return `
           <div class="finding-card">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-              <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-                <strong class="mono" style="color:var(--cyan);font-size:13px;">${esc(c.method)} ${esc(c.full_path)}</strong>
-                <span class="mini-chip">${esc(c.content_type)}</span>
-                <span class="mini-chip" style="color:#8dffbe;">응답: ${esc(c.response_model)} (${esc(c.response_kind)})</span>
-              </div>
-              <div style="display:flex;gap:5px;">
-                <button class="btn btn-sandbox" style="padding:2px 7px;font-size:11px;" onclick="closeStudioModal('deepBg'); openSandbox('${esc(c.id)}');"> 테스트</button>
-                <button class="btn" style="padding:2px 7px;font-size:11px;" onclick="closeStudioModal('deepBg'); jumpCode('${esc(c.file)}', ${c.line});">${esc(c.file)}:${c.line}</button>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
+              <strong class="mono text-path" style="color:var(--accent);font-size:var(--fs-body);font-weight:600;">${esc(c.method)} ${esc(c.full_path)}</strong>
+              <div style="display:flex;gap:var(--space-1);flex-shrink:0;">
+                <button class="btn btn-ghost" style="padding:2px var(--space-2);font-size:var(--fs-meta);" onclick="closeStudioModal('deepBg'); openSandbox('${esc(c.id)}');">테스트</button>
+                <button class="btn btn-ghost" style="padding:2px var(--space-2);font-size:var(--fs-meta);" onclick="closeStudioModal('deepBg'); jumpCode('${esc(c.file)}', ${c.line});">${esc(c.file)}:${c.line}</button>
               </div>
             </div>
             ${accessSummary(c)}
-            <div style="font-size:11.5px;color:#cbd5e1;margin-bottom:6px;">${esc(c.summary)}</div>
-            <div style="margin-bottom:6px;">
+            <div style="margin-top:var(--space-2);">
               ${c.status_codes.map(sc => {
                 const desc = String(sc.desc || "");
                 const loc = sc.file ? ` · ${sc.file}${sc.line != null ? ":" + sc.line : ""}` : "";
@@ -266,136 +334,152 @@ function renderDeepTab() {
                 return `<span class="code-pill ${cls}" title="${esc(desc + loc)}"${jump}>${sc.code ? esc(sc.code) : 'EXC'} ${esc(desc.slice(0,32))}</span>`;
               }).join("")}
             </div>
-            ${paramTags.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;">${paramTags.join("")}</div>` : `<div style="font-size:11px;color:var(--muted);">입력 파라미터 없음</div>`}
+            <details class="disclose" style="margin-top:var(--space-2);">
+              <summary>파라미터 · 응답 상세 (입력 ${paramRows.length}개 · ${esc(c.response_model)})</summary>
+              <div class="disclose-body">
+                ${c.summary ? `<div style="margin-bottom:var(--space-2);color:var(--text);">${esc(c.summary)}</div>` : ""}
+                <div style="margin-bottom:var(--space-2);color:var(--muted);">형식: <span class="mono" style="color:var(--text);">${esc(c.content_type)}</span> · 응답: <span class="mono" style="color:var(--green);">${esc(c.response_model)} (${esc(c.response_kind)})</span></div>
+                ${paramRows.length ? `<div style="display:flex;flex-direction:column;gap:var(--space-1);">${paramRows.join("")}</div>` : `<div style="color:var(--muted);">입력 파라미터가 없습니다.</div>`}
+              </div>
+            </details>
           </div>
         `;
-      }).join("")}
+      }).join("") : `<div class="empty-state">조건에 맞는 API 계약서가 없습니다.</div>`}
     `;
     return;
   }
 
-  /* --- 탭 3: ④ 실시간 SQLite DB & 로그 SQL --- */
+  /* --- 탭 3: 3. 실시간 SQLite DB & 로그 SQL --- */
   if (DEEP_TAB === "db") {
     const dbs = d.databases || [];
     const sqls = d.log_sqls || [];
     body.innerHTML = `
-      <div class="sec-box" style="border-color:rgba(0,229,255,0.4);">
-        <div style="font-size:12px;color:#d8f8ff;"> <b>실시간 행 변화 Diff 안내:</b> 상단의 <b> API테스트</b>에서 POST/PUT/PATCH/DELETE 요청을 실행하면, 실행 전·후 SQLite 테이블에서 <b>추가·수정·삭제된 실제 행</b>을 자동으로 비교해 보여줍니다. (비밀번호·토큰 컬럼 자동 마스킹)</div>
-      </div>
+      <details class="disclose" style="margin-bottom:var(--space-3);">
+        <summary>실시간 행 변화 비교 안내</summary>
+        <div class="disclose-body">
+          상단의 <b>API 테스트</b>에서 POST/PUT/PATCH/DELETE 요청을 실행하면, 실행 전·후 SQLite 테이블에서 추가·수정·삭제된 실제 행을 자동으로 비교해 보여 줍니다. 비밀번호와 토큰 컬럼은 자동 마스킹됩니다.
+        </div>
+      </details>
 
       ${dbs.length ? dbs.map(db => `
         <div class="sec-box">
-          <div class="sec-title">
-            <span style="color:#69f0ae;"> ${esc(db.path)} (${db.size_kb} KB)</span>
-            <span class="mono" style="color:var(--cyan);">Alembic 현재 버전: ${esc(db.alembic_version || "없음")}</span>
+          <div class="sec-head" style="margin-bottom:var(--space-2);">
+            <div class="sec-head-title mono" style="color:var(--green);">${esc(db.path)} (${db.size_kb} KB)</div>
+            <span class="mono" style="font-size:var(--fs-meta);color:var(--muted);">DB 버전: ${esc(db.alembic_version || "없음")}</span>
           </div>
-          ${db.error ? `<div style="color:var(--red);font-size:12px;"> ${esc(db.error)}</div>` : ""}
+          ${db.error ? `<div style="color:var(--red);font-size:var(--fs-desc);margin-bottom:var(--space-2);">${esc(db.error)}</div>` : ""}
           ${db.tables.map(t => `
-            <details style="margin-bottom:8px;background:#0b1019;border:1px solid #1e2c40;border-radius:8px;padding:8px 10px;" ${t.count > 0 ? "open" : ""}>
-              <summary style="cursor:pointer;font-weight:800;font-size:12.5px;color:#fff;">
-                <span class="mono" style="color:#69f0ae;">${esc(t.name)}</span>
-                <span class="mini-chip" style="margin-left:6px;">${t.count}행</span>
-                <span style="font-size:11px;color:var(--muted);margin-left:6px;">컬럼: ${t.columns.map(c => c.name).join(", ")}</span>
+            <details class="disclose" style="margin-bottom:var(--space-2);" ${t.count > 0 ? "open" : ""}>
+              <summary>
+                <span class="mono" style="color:var(--green);font-weight:600;">${esc(t.name)}</span>
+                <span style="color:var(--muted);margin-left:var(--space-2);">${t.count}행 · 컬럼: ${esc(t.columns.map(c => c.name).join(", "))}</span>
               </summary>
-              ${t.rows.length ? `
-                <div style="overflow-x:auto;margin-top:8px;">
-                  <table class="mini-table mono" style="font-size:11px;">
-                    <thead><tr>${t.columns.map(c => `<th>${esc(c.name)}</th>`).join("")}</tr></thead>
-                    <tbody>
-                      ${t.rows.map(r => `<tr>${t.columns.map(c => `<td>${esc(r[c.name] === null ? "NULL" : r[c.name])}</td>`).join("")}</tr>`).join("")}
-                    </tbody>
-                  </table>
-                </div>` : `<div style="font-size:11.5px;color:var(--muted);margin-top:6px;">아직 저장된 행이 없습니다.</div>`}
+              <div class="disclose-body">
+                ${t.rows.length ? `
+                  <div style="overflow-x:auto;">
+                    <table class="mini-table mono">
+                      <thead><tr>${t.columns.map(c => `<th>${esc(c.name)}</th>`).join("")}</tr></thead>
+                      <tbody>
+                        ${t.rows.map(r => `<tr>${t.columns.map(c => `<td>${esc(r[c.name] === null ? "NULL" : r[c.name])}</td>`).join("")}</tr>`).join("")}
+                      </tbody>
+                    </table>
+                  </div>` : `<div class="empty-state">아직 저장된 행이 없습니다.</div>`}
+              </div>
             </details>
           `).join("")}
         </div>
-      `).join("") : `<div class="sec-box" style="color:var(--muted);text-align:center;padding:24px;">로컬 SQLite(.db/.sqlite3) 파일이 감지되지 않았습니다. PostgreSQL/MySQL을 사용 중이라면 SQLAlchemy <code>echo=True</code> 로그를 <code>logs/</code>에 남기면 아래에 실제 SQL이 표시됩니다.</div>`}
+      `).join("") : `<div class="empty-state">로컬 SQLite(.db/.sqlite3) 파일이 감지되지 않았습니다. PostgreSQL/MySQL을 사용 중이라면 SQLAlchemy <code>echo=True</code> 로그를 <code>logs/</code>에 남기면 아래에 실제 SQL이 표시됩니다.</div>`}
 
       <div class="sec-box">
-        <div class="sec-title"><span> logs/ 폴더 최근 실행 SQL (${sqls.length}건)</span></div>
+        <div class="sec-title"><span>logs/ 폴더 최근 실행 SQL (${sqls.length}건)</span></div>
         ${sqls.length ? sqls.map(s => `
-          <div style="display:flex;gap:8px;align-items:flex-start;padding:5px 0;border-bottom:1px solid #1b2638;font-size:11.5px;">
+          <div class="deep-sub-row" style="justify-content:flex-start;align-items:flex-start;">
             <span class="sql-badge ${esc(s.op)}">${esc(s.op)}</span>
-            <span class="mono" style="color:#d8e8ff;word-break:break-all;">${esc(s.sql)}</span>
+            <span class="mono text-path" style="color:var(--text);word-break:break-all;">${esc(s.sql)}</span>
           </div>
-        `).join("") : `<div style="font-size:11.5px;color:var(--muted);">logs/ 폴더에서 감지된 SQL 쿼리 로그가 아직 없습니다.</div>`}
+        `).join("") : `<div class="empty-state">logs/ 폴더에서 감지된 SQL 쿼리 로그가 아직 없습니다.</div>`}
       </div>
     `;
     return;
   }
 
-  /* --- 탭 4: ⑤ 외부 통신 · 파일 업로드 · pytest 테스트 커버리지 --- */
+  /* --- 탭 4: 4. 외부 통신 · 파일 업로드 · pytest 테스트 커버리지 --- */
   if (DEEP_TAB === "outbound") {
     const cov = d.coverage;
     body.innerHTML = `
-      <div class="score-hero">
-        <div style="flex:1;min-width:260px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong style="font-size:14.5px;color:#fff;"> pytest API 테스트 커버리지</strong>
-            <strong class="mono" style="font-size:15px;color:${cov.percent>=70?'#69f0ae':'#ffd180'};">${cov.covered_endpoints} / ${cov.total_endpoints} (${cov.percent}%)</strong>
-          </div>
-          <div class="cov-bar-bg"><div class="cov-bar-fill" style="width:${cov.percent}%;"></div></div>
-          <div style="font-size:11.5px;color:var(--muted);margin-top:6px;">
-            테스트 파일: ${cov.test_files.length ? cov.test_files.join(", ") : "없음 (tests/test_api.py에 TestClient 테스트를 추가하면 자동 집계됩니다)"}
-          </div>
+      <div class="sec-head" style="margin-bottom:var(--space-2);">
+        <div>
+          <div class="sec-head-title">pytest API 테스트 커버리지</div>
+          <div class="sec-head-desc">테스트 파일 ${cov.test_files.length}개 · 미작성 API ${cov.untested_endpoints}개</div>
         </div>
+        <strong class="mono" style="font-size:var(--fs-title);font-weight:600;color:${cov.percent>=70?'var(--green)':'var(--gold)'};">${cov.covered_endpoints} / ${cov.total_endpoints} (${cov.percent}%)</strong>
       </div>
+      <div class="cov-bar-bg" style="margin-bottom:var(--space-3);"><div class="cov-bar-fill" style="width:${cov.percent}%;"></div></div>
+      <details class="disclose" style="margin-bottom:var(--space-3);">
+        <summary>테스트 파일 목록 (${cov.test_files.length}개)</summary>
+        <div class="disclose-body">
+          ${cov.test_files.length
+            ? cov.test_files.map(tf => `<div class="mono text-path">${esc(tf)}</div>`).join("")
+            : `<div class="empty-state">테스트 파일이 없습니다. tests/test_api.py에 TestClient 테스트를 추가하면 자동으로 집계됩니다.</div>`}
+        </div>
+      </details>
 
       <div class="sb-grid">
         <div class="sec-box">
-          <div class="sec-title"><span> 파일 업로드 핸들러 (${d.upload_handlers.length}) & 로컬 저장소</span></div>
+          <div class="sec-title"><span>파일 업로드 핸들러 (${d.upload_handlers.length}) · 로컬 저장소</span></div>
           ${d.upload_dirs.map(u => `
-            <div style="padding:7px 9px;background:#0b111a;border:1px solid #22324a;border-radius:8px;margin-bottom:8px;font-size:11.5px;">
-              <b class="mono" style="color:#69f0ae;">${esc(u.dir)}/</b> · 파일 <b>${u.file_count}개</b> (${u.total_kb} KB)
-              <div style="color:var(--muted);margin-top:3px;">하위폴더: ${esc(u.subdirs.join(", ") || "-")} · 확장자: ${esc(JSON.stringify(u.extensions))}</div>
+            <div class="deep-item-card">
+              <b class="mono" style="color:var(--green);font-weight:600;">${esc(u.dir)}/</b> · 파일 <b style="font-weight:600;">${u.file_count}개</b> (${u.total_kb} KB)
+              <div style="color:var(--muted);margin-top:var(--space-1);">하위폴더: ${esc(u.subdirs.join(", ") || "-")} · 확장자: ${esc(JSON.stringify(u.extensions))}</div>
             </div>
           `).join("")}
           ${d.upload_handlers.length ? d.upload_handlers.map(h => `
-            <div style="padding:7px 9px;background:#0e1521;border:1px solid #24344c;border-radius:8px;margin-bottom:7px;font-size:11.5px;">
-              <div style="display:flex;justify-content:space-between;align-items:center;">
-                <strong class="mono" style="color:var(--cyan);">${esc(h.func)}()</strong>
+            <div class="deep-item-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);">
+                <strong class="mono" style="color:var(--accent);font-weight:600;">${esc(h.func)}()</strong>
                 <span class="line-jump mono" onclick="closeStudioModal('deepBg'); jumpCode('${esc(h.file)}', ${h.line});">${esc(h.file)}:${h.line}</span>
               </div>
-              <div style="margin-top:4px;">${h.protections.map(p => `<span class="code-pill cp-ok"> ${esc(p)}</span>`).join("") || '<span class="code-pill cp-err">검증 로직 미감지</span>'}</div>
-              ${h.missing_warning ? `<div style="color:#ffd180;margin-top:4px;"> ${esc(h.missing_warning)}</div>` : ""}
+              <div style="display:flex;flex-wrap:wrap;gap:var(--space-1);margin-top:var(--space-1);">${h.protections.slice(0, 3).map(p => `<span class="mini-chip" style="color:var(--green);">${esc(p)}</span>`).join("") || '<span class="mini-chip" style="color:var(--red);">검증 로직 미감지</span>'}${h.protections.length > 3 ? `<span class="testmap-via">외 ${h.protections.length - 3}건</span>` : ""}</div>
+              ${h.missing_warning ? `<div style="color:var(--gold);margin-top:var(--space-1);">${esc(h.missing_warning)}</div>` : ""}
             </div>
-          `).join("") : `<div style="font-size:11.5px;color:var(--muted);">감지된 UploadFile 핸들러 없음</div>`}
+          `).join("") : `<div class="empty-state">감지된 UploadFile 핸들러가 없습니다.</div>`}
         </div>
 
         <div class="sec-box">
-          <div class="sec-title"><span> 외부 HTTP 호출 (${d.outbound_calls.length}) & 백그라운드 작업 (${d.background_tasks.length})</span></div>
+          <div class="sec-title"><span>외부 HTTP 호출 (${d.outbound_calls.length}) · 백그라운드 작업 (${d.background_tasks.length})</span></div>
           ${d.background_tasks.map(b => `
-            <div style="padding:7px 9px;background:#0e1521;border:1px solid rgba(224,64,251,0.4);border-radius:8px;margin-bottom:7px;font-size:11.5px;">
-              <div style="display:flex;justify-content:space-between;">
-                <strong style="color:#f5b3ff;"> ${esc(b.kind)}: <span class="mono">${esc(b.task)}</span></strong>
+            <div class="deep-item-card">
+              <div style="display:flex;justify-content:space-between;gap:var(--space-2);">
+                <strong style="color:var(--purple);font-weight:600;">${esc(b.kind)}: <span class="mono">${esc(b.task)}</span></strong>
                 <span class="line-jump mono" onclick="closeStudioModal('deepBg'); jumpCode('${esc(b.file)}', ${b.line});">${esc(b.file)}:${b.line}</span>
               </div>
-              <div class="mono" style="color:var(--muted);margin-top:3px;font-size:11px;">${esc(b.snippet)}</div>
+              <div class="mono text-path" style="color:var(--muted);margin-top:var(--space-1);font-size:var(--fs-meta);">${esc(b.snippet)}</div>
             </div>
           `).join("")}
           ${d.outbound_calls.map(o => `
-            <div style="padding:7px 9px;background:#0e1521;border:1px solid rgba(0,229,255,0.4);border-radius:8px;margin-bottom:7px;font-size:11.5px;">
-              <div style="display:flex;justify-content:space-between;">
-                <strong class="mono" style="color:var(--cyan);">${esc(o.lib)}.${esc(o.method)}</strong>
+            <div class="deep-item-card">
+              <div style="display:flex;justify-content:space-between;gap:var(--space-2);">
+                <strong class="mono" style="color:var(--accent);font-weight:600;">${esc(o.lib)}.${esc(o.method)}</strong>
                 <span class="line-jump mono" onclick="closeStudioModal('deepBg'); jumpCode('${esc(o.file)}', ${o.line});">${esc(o.file)}:${o.line}</span>
               </div>
-              <div class="mono" style="color:#cbd5e1;margin-top:3px;font-size:11px;">대상: ${esc(o.target || o.snippet)}</div>
+              <div class="mono text-path" style="color:var(--muted);margin-top:var(--space-1);font-size:var(--fs-meta);">대상: ${esc(o.target || o.snippet)}</div>
             </div>
           `).join("")}
-          ${(!d.outbound_calls.length && !d.background_tasks.length) ? `<div style="font-size:11.5px;color:var(--muted);">외부 HTTP 호출이나 백그라운드 작업이 아직 없습니다.</div>` : ""}
+          ${(!d.outbound_calls.length && !d.background_tasks.length) ? `<div class="empty-state">외부 HTTP 호출이나 백그라운드 작업이 아직 없습니다.</div>` : ""}
         </div>
       </div>
 
       <div class="sec-box">
-        <div class="sec-title"><span> 엔드포인트별 테스트 보호 현황</span><span>미작성 ${cov.untested_endpoints}개</span></div>
-        <div style="display:flex;flex-wrap:wrap;gap:6px;">
-          ${cov.items.map(it => `
-            <span class="code-pill ${it.covered ? 'cp-ok' : 'cp-err'} mono" style="cursor:pointer;"
-                  onclick="closeStudioModal('deepBg'); jumpCode('${esc(it.file)}', ${it.line});">
-              ${it.covered ? '' : '⬜'} ${esc(it.method)} ${esc(it.full_path)}
-            </span>
-          `).join("")}
-        </div>
+        <div class="sec-title"><span>엔드포인트별 테스트 보호 현황</span><span>미작성 ${cov.untested_endpoints}개</span></div>
+        ${cov.items.length ? cov.items.map(it => `
+          <div class="testmap-row ${it.covered ? "" : "testmap-uncovered"}">
+            <span class="testmap-method mono">${esc(it.method)}</span>
+            <span class="mono text-path">${esc(it.full_path)}</span>
+            <span class="testmap-dot" style="background:var(${it.covered ? "--green" : "--red"});"></span>
+            <span class="line-jump mono" onclick="closeStudioModal('deepBg'); jumpCode('${esc(it.file)}', ${it.line});">${esc(it.file)}:${it.line}</span>
+            <span class="testmap-via">${it.covered ? "테스트 있음" : "테스트 없음"}</span>
+          </div>
+        `).join("") : `<div class="empty-state">감지된 API가 없습니다.</div>`}
       </div>
     `;
   }
@@ -405,41 +489,58 @@ function renderTestMap(d, body) {
   const s = d.summary || {};
   const viaLabel = v => !v || v === "direct" ? "직접" : v.startsWith("fixture:") ? `픽스처: ${v.slice(8)}` : v.startsWith("helper:") ? `헬퍼: ${v.slice(7)}` : v;
   body.innerHTML = `
-    <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px;">
-      <span class="mini-chip">테스트 ${s.tests || 0}</span><span class="mini-chip">API 커버 ${s.covered || 0}/${s.endpoints || 0}</span>
-      <span class="mini-chip">픽스처 ${s.fixtures || 0}</span><span class="mini-chip">오버라이드 ${s.overrides || 0}</span>
+    <div class="sec-head" style="margin-bottom:var(--space-3);">
+      <div>
+        <div class="sec-head-title">테스트 지도</div>
+        <div class="sec-head-desc">테스트 ${s.tests || 0} · API 커버 ${s.covered || 0}/${s.endpoints || 0} · 픽스처 ${s.fixtures || 0} · 오버라이드 ${s.overrides || 0}</div>
+      </div>
     </div>
-    ${s.tests ? "" : `<div class="sec-box">테스트 파일이 없습니다. <code>tests/</code> 폴더에 <code>test_*.py</code>를 만들어 보세요 (P22)</div>`}
+    ${s.tests ? "" : `<div class="empty-state">테스트 파일이 없습니다. <code>tests/</code> 폴더에 <code>test_*.py</code>를 만들어 보세요 (P22).</div>`}
     <div class="sec-box"><div class="sec-title">엔드포인트별 테스트 보호 현황</div>
-      ${(d.endpoints || []).map(ep => `<div class="${ep.covered ? "" : "testmap-uncovered"}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:5px 0;border-bottom:1px solid var(--line);">
-        <span class="code-pill cp-val">${esc(ep.method)}</span><span class="mono">${esc(ep.path)}</span><span class="testmap-dot" style="background:var(${ep.covered ? "--green" : "--red"});"></span>
-        ${ep.covered ? (ep.tests || []).map(t => `<span class="line-jump mono" data-jump="${esc(t.file)}" data-line="${Number(t.line) || 1}">${typeIcon('test')} ${esc(t.func)}</span><span class="mini-chip" style="color:var(--muted);">${esc(viaLabel(t.via))}</span>`).join("") : `<span class="mini-chip">테스트 없음</span>`}
-        ${(ep.status_asserts || []).map(code => `<span class="code-pill ${code < 300 ? "cp-ok" : "cp-err"}">${esc(code)}</span>`).join("")}
-      </div>`).join("")}
+      ${(d.endpoints || []).length ? (d.endpoints || []).map(ep => {
+        const tests = ep.tests || [];
+        const testIcon = typeIcon('test');
+        const testItems = (ep.tests || []).map(t => `<div class="testmap-test-row"><button type="button" class="line-jump testmap-test mono" data-jump="${esc(t.file)}" data-line="${Number(t.line) || 1}">${esc(t.func)}</button> <span class="testmap-via">(${esc(viaLabel(t.via))})</span></div>`);
+        return `<div class="testmap-row ${ep.covered ? "" : "testmap-uncovered"}">
+          <div class="testmap-head">
+            <span class="testmap-method mono">${esc(ep.method)}</span>
+            <span class="mono text-path">${esc(ep.path)}</span>
+            <span class="testmap-dot" style="background:var(${ep.covered ? "--green" : "--red"});"></span>
+            <span class="testmap-via">${ep.covered ? `${testIcon} 테스트 ${tests.length}개` : "테스트 없음"}</span>
+            ${(ep.status_asserts || []).length ? `<span class="testmap-via mono testmap-head-status">확인 상태: ${esc(ep.status_asserts.join(", "))}</span>` : ""}
+          </div>
+          ${ep.covered && testItems.length ? `<div class="testmap-tests">${testItems.slice(0, 3).join("")}${testItems.length > 3 ? `<details class="disclose"><summary>테스트 ${testItems.length - 3}개 더 보기</summary><div class="disclose-body">${testItems.slice(3).join("")}</div></details>` : ""}</div>` : ""}
+        </div>`;
+      }).join("") : `<div class="empty-state">감지된 엔드포인트가 없습니다.</div>`}
     </div>
     <div class="sec-box"><div class="sec-title">픽스처 체인</div><div class="flow-wrap">
-      ${(d.fixtures || []).map(f => `<div class="flow-node"><span class="flow-dot"></span><div><strong>${esc(f.name)}</strong> <span class="mini-chip">${esc(f.scope)}</span> ${f.yields ? `<span class="mini-chip">정리 있음</span>` : ""}
-        <span class="line-jump mono" data-jump="${esc(f.file)}" data-line="${Number(f.line) || 1}">${esc(f.file)}:${f.line}</span><div class="mono" style="color:var(--muted);">${esc((f.depends_on || []).join(" → ") || "시작 픽스처")}</div></div></div>`).join("") || `<div class="sec-box">픽스처가 없습니다.</div>`}
+      ${(d.fixtures || []).map(f => `<div class="flow-node"><span class="flow-dot"></span><div><strong style="font-weight:600;">${esc(f.name)}</strong> <span class="testmap-via">${esc(f.scope)}${f.yields ? " · 정리 있음" : ""}</span>
+        <span class="line-jump mono" data-jump="${esc(f.file)}" data-line="${Number(f.line) || 1}">${esc(f.file)}:${f.line}</span><div class="mono" style="color:var(--muted);font-size:var(--fs-meta);">${esc((f.depends_on || []).join(" → ") || "시작 픽스처")}</div></div></div>`).join("") || `<div class="empty-state">픽스처가 없습니다.</div>`}
     </div></div>
-    ${(d.overrides || []).map(o => `<div class="node-card" style="padding:9px;margin-bottom:8px;">${esc(o.target)} → ${esc(o.replacement)} <span class="line-jump mono" data-jump="${esc(o.file)}" data-line="${Number(o.line) || 1}">${esc(o.file)}:${o.line}</span> <span class="mini-chip">${o.cleared ? "정리됨" : "정리 안 됨(의심)"}</span></div>`).join("")}
-    ${(d.notes || []).map(n => `<div class="finding-card"><strong>${esc(n.title)}${String(n.title || "").includes("의심") ? "" : " 의심"}</strong> ${lessonChip(n.lesson || "P23")}<div>무엇인가요? ${esc(n.what || "")}</div><div>왜 중요한가요? ${esc(n.why || "")}</div><div>어떻게 고치나요? ${esc(n.fix || "")}</div></div>`).join("")}
+    ${(d.overrides || []).map(o => `<div class="deep-item-card">${esc(o.target)} → ${esc(o.replacement)} <span class="line-jump mono" data-jump="${esc(o.file)}" data-line="${Number(o.line) || 1}">${esc(o.file)}:${o.line}</span> <span class="testmap-via">${o.cleared ? "정리됨" : "정리 안 됨(의심)"}</span></div>`).join("")}
+    ${(d.notes || []).map(n => `<div class="finding-card"><div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;"><strong style="font-weight:600;">${esc(n.title)}${String(n.title || "").includes("의심") ? "" : " 의심"}</strong> ${lessonChip(n.lesson || "P23")}</div><div class="finding-desc"><b>무엇인가요?</b> ${esc(n.what || "")}</div><details class="disclose" style="margin-top:var(--space-2);"><summary>왜 중요한가요 · 어떻게 고치나요</summary><div class="disclose-body"><div><b>왜 중요한가요?</b> ${esc(n.why || "")}</div><div style="margin-top:var(--space-1);"><b>어떻게 고치나요?</b> ${esc(n.fix || "")}</div></div></details></div>`).join("")}
     ${SHOW_HINTS ? `<div class="code-hint">오버라이드는 운영 DB 대신 테스트 DB를 꽂는 장치입니다(P23). 픽스처 scope가 function이면 테스트마다 새로 만들어집니다.</div>` : ""}
     ${(d.warnings || []).map(w => `<div class="sec-box">${esc(w)}</div>`).join("")}
   `;
 }
 
 function renderEnvFlow(d, body) {
-  if (d.error) { body.innerHTML = `<div class="sec-box">${esc(d.error)}</div>`; return; }
+  if (d.error) { body.innerHTML = `<div class="empty-state">${esc(d.error)}</div>`; return; }
   const s = d.summary || {};
-  body.innerHTML = `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px;"><span class="mini-chip">변수 ${s.variables || 0}</span><span class="mini-chip">서비스 ${s.services || 0}</span><span class="mini-chip">워크플로 ${s.workflows || 0}</span><span class="mini-chip">진단 ${s.findings || 0}</span></div>
-    <div class="sec-box"><div class="sec-title">환경변수 흐름</div>${(d.variables || []).map(v => `<div class="node-card" style="padding:9px;margin-bottom:8px;"><strong class="mono">${esc(v.name)}</strong> <span class="mini-chip">${esc(v.scope || "runtime")}</span> <span class="mini-chip">${esc(v.status || "ok")}</span>
-      <div class="flow-wrap" style="margin-top:8px;">${(v.flow || []).map((step, i) => `<div class="flow-node"><span class="flow-dot"></span><div class="mono">${esc(step)}</div></div>`).join("") || (v.defined_in || []).map(def => `<div class="flow-node"><span class="flow-dot"></span><div><span class="line-jump mono" data-jump="${esc(def.file)}" data-line="${Number(def.line) || 1}">${esc(def.file)}:${def.line}</span> ${esc(def.kind)} <span class="code-pill cp-val">${esc(def.value_kind)}</span> ${esc(def.value_preview || "")}</div></div>`).join("")}
-      ${(v.read_in_code || []).map(read => `<div class="flow-node"><span class="flow-dot"></span><div><span class="line-jump mono" data-jump="${esc(read.file)}" data-line="${Number(read.line) || 1}">${esc(read.file)}:${read.line}</span> ${esc(read.how)} (${esc(read.default_kind)})</div></div>`).join("")}</div>
-      ${(v.consumer ? `<div class="mini-chip">${esc(v.consumer)}</div>` : "")}</div>`).join("") || `<div class="sec-box">환경변수가 없습니다.</div>`}</div>
-    ${(d.hostname_notes || []).map(h => `<div class="sec-box"><strong>${esc(h.service)}</strong><div>호스트: ${esc(h.from_host || "")}</div><div>컨테이너 간: ${esc(h.from_other_container || "")}</div></div>`).join("")}
-    ${(d.services || []).map(x => `<div class="sec-box"><strong>${esc(x.name)}</strong> ${esc(x.image || x.build || "")} <span class="mini-chip">포트 ${(x.ports || []).map(p => `${esc(p.host)}:${esc(p.container)}`).join(", ")}</span></div>`).join("")}
-    ${(d.workflows || []).map(w => `<div class="sec-box"><strong>${esc(w.name || w.file)}</strong> ${(w.jobs || []).map(j => `<span class="mini-chip">${esc(j.id)} · secrets ${(j.secrets_used || []).map(esc).join(", ")}</span>`).join("")}</div>`).join("")}
-    ${(d.findings || []).map(f => `<div class="finding-card"><strong>${esc(f.title)}</strong> ${lessonChip(f.lesson || "P27")}<div>무엇인가요? ${esc(f.what)}</div><div>왜 중요한가요? ${esc(f.why)}</div><div>어떻게 고치나요? ${esc(f.fix)}</div></div>`).join("")}
+  body.innerHTML = `<div class="sec-head" style="margin-bottom:var(--space-3);">
+      <div>
+        <div class="sec-head-title">환경변수 흐름</div>
+        <div class="sec-head-desc">변수 ${s.variables || 0} · 서비스 ${s.services || 0} · 워크플로 ${s.workflows || 0} · 진단 ${s.findings || 0}</div>
+      </div>
+    </div>
+    <div class="sec-box"><div class="sec-title">환경변수 목록</div>${(d.variables || []).map(v => `<div class="deep-item-card"><div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;"><strong class="mono" style="font-weight:600;">${esc(v.name)}</strong> <span class="mini-chip">${esc(v.scope || "runtime")}</span> <span class="mini-chip">${esc(v.status || "ok")}</span>${v.consumer ? `<span class="testmap-via">${esc(v.consumer)}</span>` : ""}</div>
+      <div class="flow-wrap" style="margin-top:var(--space-2);">${(v.flow || []).map(step => `<div class="flow-node"><span class="flow-dot"></span>${renderClipText(step)}</div>`).join("") || (v.defined_in || []).map(def => `<div class="flow-node"><span class="flow-dot"></span><div><span class="line-jump mono" data-jump="${esc(def.file)}" data-line="${Number(def.line) || 1}">${esc(def.file)}:${def.line}</span> <span class="testmap-via">${esc(def.kind)} · ${esc(def.value_kind)}</span>${def.value_preview ? renderClipText(def.value_preview) : ""}</div></div>`).join("")}
+      ${(v.read_in_code || []).map(read => `<div class="flow-node"><span class="flow-dot"></span><div><span class="line-jump mono" data-jump="${esc(read.file)}" data-line="${Number(read.line) || 1}">${esc(read.file)}:${read.line}</span> <span class="testmap-via">${esc(read.how)} (${esc(read.default_kind)})</span></div></div>`).join("")}</div>
+      </div>`).join("") || `<div class="empty-state">감지된 환경변수가 없습니다.</div>`}</div>
+    ${(d.hostname_notes || []).length ? `<details class="disclose" style="margin-bottom:var(--space-3);"><summary>컨테이너 호스트명 연결 안내 (${d.hostname_notes.length}개 서비스)</summary><div class="disclose-body">${d.hostname_notes.map(h => `<div class="deep-item-card"><strong style="font-weight:600;">${esc(h.service)}</strong><div>호스트: ${esc(h.from_host || "")}</div><div>컨테이너 간: ${esc(h.from_other_container || "")}</div></div>`).join("")}</div></details>` : ""}
+    ${(d.services || []).map(x => `<div class="sec-box"><strong style="font-weight:600;">${esc(x.name)}</strong> <span class="testmap-via">${esc(x.image || x.build || "")}</span> ${(x.ports || []).length ? `<span class="mini-chip">포트 ${(x.ports || []).map(p => `${esc(p.host)}:${esc(p.container)}`).join(", ")}</span>` : ""}</div>`).join("")}
+    ${(d.workflows || []).map(w => `<div class="sec-box"><strong style="font-weight:600;">${esc(w.name || w.file)}</strong> ${(w.jobs || []).map(j => `<span class="testmap-via" style="margin-left:var(--space-2);">${esc(j.id)} · secrets ${(j.secrets_used || []).map(esc).join(", ") || "없음"}</span>`).join("")}</div>`).join("")}
+    ${(d.findings || []).map(f => `<div class="finding-card"><div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;"><strong style="font-weight:600;">${esc(f.title)}</strong> ${lessonChip(f.lesson || "P27")}</div><div class="finding-desc"><b>무엇인가요?</b> ${esc(f.what)}</div><details class="disclose" style="margin-top:var(--space-2);"><summary>왜 중요한가요 · 어떻게 고치나요</summary><div class="disclose-body"><div><b>왜 중요한가요?</b> ${esc(f.why)}</div><div style="margin-top:var(--space-1);"><b>어떻게 고치나요?</b> ${esc(f.fix)}</div></div></details></div>`).join("")}
     ${SHOW_HINTS ? `<div class="code-hint">컨테이너 안의 localhost는 자기 자신입니다. 같은 compose 네트워크에서는 서비스 이름으로 연결합니다.</div>` : ""}
     ${(d.warnings || []).map(w => `<div class="sec-box">${esc(w)}</div>`).join("")}`;
 }
@@ -488,19 +589,18 @@ renderTraceDock = function() {
 
   dock.classList.add("open");
   const epInfo = STUDIO_TRACE_DETAIL.endpoint;
-  document.getElementById("traceTitle").textContent = ` [${epInfo.method}] ${epInfo.full_path}`;
-  document.getElementById("traceDesc").innerHTML = `${esc(epInfo.action_label)} <button class="btn btn-sandbox" style="padding:2px 8px;font-size:11px;margin-left:6px;" onclick="openSandbox('${esc(epInfo.id)}')"> 이 API 실행</button>`;
+  document.getElementById("traceTitle").textContent = `[${epInfo.method}] ${epInfo.full_path}`;
+  document.getElementById("traceDesc").innerHTML = `${esc(epInfo.action_label)} <button class="btn btn-ghost" style="padding:2px var(--space-2);font-size:var(--fs-meta);margin-left:var(--space-2);" onclick="openSandbox('${esc(epInfo.id)}')">이 API 실행</button>`;
 
-  const nums = ["①","②","③","④","⑤","⑥","⑦","⑧"];
   document.getElementById("traceSteps").innerHTML = STUDIO_TRACE_DETAIL.steps.map((st, idx) => {
     const syms = st.focused_items.map(it => it.name).slice(0, 3).join(", ");
     const isAct = (TRACE_STEP_IDX === idx) || (TRACE_FOCUS_STEP_IDX === idx);
     return `
       ${idx > 0 ? '<span class="trace-arrow"></span>' : ''}
       <div class="trace-pill ${isAct ? 'active' : ''}" onclick="focusTraceStep(${idx})">
-        <div style="font-size:11.5px;font-weight:800;color:${esc(st.color)};">${nums[idx] || (idx+1)} ${esc(st.title)}</div>
-        <div class="mono" style="font-size:11px;color:#e2e8f0;">${esc(st.file)}</div>
-        <div class="mono" style="font-size:10.5px;color:#8beeff;max-width:195px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"> ${esc(syms || st.baton.do)}</div>
+        <div style="font-size:var(--fs-desc);font-weight:600;color:${esc(st.color)};">${idx + 1}. ${esc(st.title)}</div>
+        <div class="mono" style="font-size:var(--fs-meta);color:var(--text);">${esc(st.file)}</div>
+        <div class="mono" style="font-size:var(--fs-meta);color:var(--muted);max-width:195px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(syms || st.baton.do)}</div>
       </div>
     `;
   }).join("");
@@ -539,8 +639,8 @@ renderDrawer = async function(focusLine = 0) {
     if (matchIdx !== -1) {
       const body = document.getElementById("drawerBody");
       const btnBar = document.createElement("div");
-      btnBar.style.cssText = "margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border-radius:8px;background:rgba(0,229,255,0.1);border:1px solid rgba(0,229,255,0.4);";
-      btnBar.innerHTML = `<span style="font-size:11.5px;color:#9cf8ff;">전체 파일 보기 중</span><button class="btn btn-neon" style="padding:3px 8px;font-size:11px;" onclick="focusTraceStep(${matchIdx})"> 추적 집중 모드로 복귀</button>`;
+      btnBar.className = "trace-return-bar";
+      btnBar.innerHTML = `<span>전체 파일 보기 중</span><button class="btn btn-ghost" style="padding:var(--space-1) var(--space-2);font-size:var(--fs-meta);" onclick="focusTraceStep(${matchIdx})">추적 집중 모드로 복귀</button>`;
       body.insertBefore(btnBar, body.firstChild);
     }
   }
@@ -567,57 +667,57 @@ function renderTraceScopedDrawer() {
   if (metaEl) metaEl.textContent = bits.join(" · ");
   document.getElementById("dRoleDesc").textContent = `[${ep.method}] ${ep.full_path} 실행 중 이 파일에서 실제로 관여하는 코드만 발췌했습니다.`;
 
-  const prevBtn = TRACE_FOCUS_STEP_IDX > 0 ? `<button class="btn" style="padding:3px 8px;font-size:11px;" onclick="focusTraceStep(${TRACE_FOCUS_STEP_IDX - 1})">◀ 이전 단계</button>` : "";
-  const nextBtn = TRACE_FOCUS_STEP_IDX < STUDIO_TRACE_DETAIL.steps.length - 1 ? `<button class="btn btn-neon" style="padding:3px 8px;font-size:11px;" onclick="focusTraceStep(${TRACE_FOCUS_STEP_IDX + 1})">다음 단계 ▶</button>` : "";
+  const prevBtn = TRACE_FOCUS_STEP_IDX > 0 ? `<button class="btn btn-ghost" style="padding:var(--space-1) var(--space-2);font-size:var(--fs-meta);" onclick="focusTraceStep(${TRACE_FOCUS_STEP_IDX - 1})">이전 단계</button>` : "";
+  const nextBtn = TRACE_FOCUS_STEP_IDX < STUDIO_TRACE_DETAIL.steps.length - 1 ? `<button class="btn btn-ghost" style="padding:var(--space-1) var(--space-2);font-size:var(--fs-meta);" onclick="focusTraceStep(${TRACE_FOCUS_STEP_IDX + 1})">다음 단계</button>` : "";
 
   let html = `
     <div class="xray-quick-bar" style="display:none;"></div>
     <div class="trace-scope-banner">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
-        <strong style="font-size:12.5px;color:#fff;"> [${esc(ep.method)}] ${esc(ep.full_path)} — 단계 ${st.step_no}/${STUDIO_TRACE_DETAIL.steps.length}</strong>
-        <button class="btn" style="padding:3px 8px;font-size:11px;" onclick="exitTraceScopeToFullFile()"> 이 파일 전체 보기</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
+        <strong style="font-size:var(--fs-body);font-weight:600;color:var(--text);">[${esc(ep.method)}] ${esc(ep.full_path)} — 단계 ${st.step_no}/${STUDIO_TRACE_DETAIL.steps.length}</strong>
+        <button class="btn btn-ghost" style="padding:var(--space-1) var(--space-2);font-size:var(--fs-meta);" onclick="exitTraceScopeToFullFile()">이 파일 전체 보기</button>
       </div>
       <div class="baton-grid">
-        <div class="baton-row b-in"><span class="baton-lbl"> 입력</span><span>${esc(st.baton.in)}</span></div>
-        <div class="baton-row b-do"><span class="baton-lbl"> 처리</span><span>${esc(st.baton.do)}</span></div>
-        <div class="baton-row b-out"><span class="baton-lbl"> 전달</span><span>${esc(st.baton.out)}</span></div>
+        <div class="baton-row b-in"><span class="baton-lbl">입력</span><span>${esc(st.baton.in)}</span></div>
+        <div class="baton-row b-do"><span class="baton-lbl">처리</span><span>${esc(st.baton.do)}</span></div>
+        <div class="baton-row b-out"><span class="baton-lbl">전달</span><span>${esc(st.baton.out)}</span></div>
       </div>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:9px;gap:6px;">
-        <div style="display:flex;gap:5px;">${prevBtn}${nextBtn}</div>
-        <button class="btn btn-sandbox" style="padding:3px 8px;font-size:11px;" onclick="openSandbox('${esc(ep.id)}')"> 이 API 테스트</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:var(--space-2);gap:var(--space-2);">
+        <div style="display:flex;gap:var(--space-1);">${prevBtn}${nextBtn}</div>
+        <button class="btn btn-ghost" style="padding:var(--space-1) var(--space-2);font-size:var(--fs-meta);" onclick="openSandbox('${esc(ep.id)}')">이 API 테스트</button>
       </div>
     </div>
     <div class="sec-box">
-      <div class="sec-title"><span> 이 API가 실제로 사용하는 코드 (${st.focused_items.length}개)</span><span style="color:var(--muted);">무관 코드 숨김</span></div>
+      <div class="sec-title"><span>이 API가 실제로 사용하는 코드 (${st.focused_items.length}개)</span><span style="color:var(--muted);">무관 코드 숨김</span></div>
       ${st.focused_items.map(it => {
         const canXray = (it.kind === "endpoint" || it.kind === "helper" || it.kind === "function");
         return `
           <div class="focus-sym-card">
             <div class="focus-sym-head">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <strong class="mono" style="color:${esc(st.color)};font-size:13px;">${esc(it.name)}</strong>
+              <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;">
+                <strong class="mono" style="color:${esc(st.color)};font-size:var(--fs-body);font-weight:600;">${esc(it.name)}</strong>
                 <span class="mini-chip">${esc(it.role_tag)}</span>
               </div>
-              <div style="display:flex;gap:4px;">
-                ${canXray ? `<button class="btn btn-xray" style="padding:2px 7px;font-size:11px;" onclick="openXray('${esc(st.file)}', '${esc(it.name)}', ${it.line})"> 해부</button>` : ""}
-                <button class="btn" style="padding:2px 7px;font-size:11px;" onclick="jumpCode('${esc(st.file)}', ${it.line})">L${it.line}</button>
+              <div style="display:flex;gap:var(--space-1);">
+                ${canXray ? `<button class="btn btn-ghost" style="padding:2px var(--space-2);font-size:var(--fs-meta);" onclick="openXray('${esc(st.file)}', '${esc(it.name)}', ${it.line})">해부</button>` : ""}
+                <button class="btn btn-ghost" style="padding:2px var(--space-2);font-size:var(--fs-meta);" onclick="jumpCode('${esc(st.file)}', ${it.line})">L${it.line}</button>
               </div>
             </div>
-            <div style="font-size:11.5px;color:#cbd5e1;">${esc(it.summary)}</div>
+            <div style="font-size:var(--fs-desc);color:var(--muted);">${esc(it.summary)}</div>
             <pre class="focus-code mono">${esc(it.code)}</pre>
           </div>`;
       }).join("")}
     </div>
   `;
   if (st.external_calls && st.external_calls.length) {
-    html += `<div class="sec-box"><div class="sec-title"><span> 참고하는 다른 파일 부품</span></div><div>
-      ${st.external_calls.map(ex => `<span class="link-pill mono" onclick="jumpToTraceFile('${esc(ex.file)}', ${ex.line})"><b>${esc(ex.symbol)}</b> <small style="color:var(--cyan);">(${esc(ex.file)} · ${esc(ex.role_tag)})</small></span>`).join("")}
+    html += `<div class="sec-box"><div class="sec-title"><span>참고하는 다른 파일 부품</span></div><div style="display:flex;flex-direction:column;gap:var(--space-1);">
+      ${st.external_calls.map(ex => `<span class="line-jump mono" onclick="jumpToTraceFile('${esc(ex.file)}', ${ex.line})"><b style="font-weight:600;">${esc(ex.symbol)}</b> <small style="color:var(--muted);">(${esc(ex.file)} · ${esc(ex.role_tag)})</small></span>`).join("")}
     </div></div>`;
   }
   if ((st.returns && st.returns.length) || (st.raises && st.raises.length)) {
-    html += `<div class="sec-box"><div class="sec-title"><span> 반환값 & 예외 중단</span></div>
-      ${st.returns.length ? `<div style="font-size:12px;color:#8dffbe;margin-bottom:5px;"><b> 정상 반환:</b> <span class="mono">${esc(st.returns.join(" / "))}</span></div>` : ""}
-      ${st.raises.length ? `<div style="font-size:12px;color:#ff9b9b;"><b> 실패 중단:</b> <span class="mono">${esc(st.raises.join(" / "))}</span></div>` : ""}
+    html += `<div class="sec-box"><div class="sec-title"><span>반환값 · 예외 중단</span></div>
+      ${st.returns.length ? `<div style="font-size:var(--fs-desc);color:var(--green);margin-bottom:var(--space-1);"><b style="font-weight:600;">정상 반환:</b> <span class="mono">${esc(st.returns.join(" / "))}</span></div>` : ""}
+      ${st.raises.length ? `<div style="font-size:var(--fs-desc);color:var(--red);"><b style="font-weight:600;">실패 중단:</b> <span class="mono">${esc(st.raises.join(" / "))}</span></div>` : ""}
     </div>`;
   }
   document.getElementById("drawerBody").innerHTML = html;
@@ -675,7 +775,7 @@ function renderAudit() {
   const scoreGrade = d.grade || "?";
   const scoreClass = score >= 85 ? "score-good" : (score >= 60 ? "score-warn" : "score-bad");
   const catLabel = { ALL: "전체", SECURITY: "보안", DESIGN: "설계", PERF_DB: "DB·N+1" };
-  const sevLabel = { ALL: "전체", CRITICAL: "CRITICAL", HIGH: "HIGH", MEDIUM: "MEDIUM", LOW: "LOW" };
+  const sevLabel = { ALL: "전체", CRITICAL: "치명", HIGH: "높음", MEDIUM: "중간", LOW: "낮음" };
   const catBtn = (key) => {
     const count = key === "ALL" ? (d.total || findings.length) : (byCat[key] || 0);
     const n = key === "ALL" ? "" : (count ? ` (${count})` : "");
@@ -696,23 +796,28 @@ function renderAudit() {
   const suspectedCount = typeof d.suspected === "number" ? d.suspected : findings.filter(f => f.verdict === "suspected").length;
   document.getElementById("auditBody").innerHTML = `
     <div class="score-hero">
-      <div style="display:flex;align-items:center;gap:14px;">
+      <div class="score-hero-main">
         <div class="score-circle ${scoreClass}">
-          <span style="font-size:20px;line-height:1;">${esc(score)}</span><span style="font-size:11px;">${esc(scoreGrade)}등급</span>
+          <span class="score-num">${esc(score)}</span><span class="score-grade">${esc(scoreGrade)}등급</span>
         </div>
-        <div>
-          <strong style="font-size:15px;color:var(--text);">백엔드 보안 · 설계 · DB 건강 점수</strong>
-          <div style="font-size:12px;color:var(--muted);margin-top:4px;">
-            CRITICAL <b class="sev-text sev-CRITICAL">${esc(sev.CRITICAL || 0)}</b> · HIGH <b class="sev-text sev-HIGH">${esc(sev.HIGH || 0)}</b> · MEDIUM <b class="sev-text sev-MEDIUM">${esc(sev.MEDIUM || 0)}</b> · LOW <b class="sev-text sev-LOW">${esc(sev.LOW || 0)}</b>
-            <span class="mini-chip" style="margin-left:6px;">의심 ${esc(suspectedCount)}건</span>
+        <div class="score-summary">
+          <strong class="score-title">백엔드 보안 · 설계 · DB 건강 점수</strong>
+          <div class="score-meta">
+            치명 <b class="sev-text sev-CRITICAL">${esc(sev.CRITICAL || 0)}</b> · 높음 <b class="sev-text sev-HIGH">${esc(sev.HIGH || 0)}</b> · 중간 <b class="sev-text sev-MEDIUM">${esc(sev.MEDIUM || 0)}</b> · 낮음 <b class="sev-text sev-LOW">${esc(sev.LOW || 0)}</b>
+            <span class="mini-chip">의심 ${esc(suspectedCount)}건</span>
           </div>
         </div>
       </div>
-      <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;">
-        <div class="seg-toggle">${["ALL","SECURITY","DESIGN","PERF_DB"].map(catBtn).join("")}</div>
-        <div class="seg-toggle">${["ALL","CRITICAL","HIGH","MEDIUM","LOW"].map(sevBtn).join("")}</div>
-        <div class="seg-toggle">${["ALL", ...lessons].map(lessonBtn).join("")}</div>
-      </div>
+    </div>
+    <div class="audit-filters">
+      <div class="seg-toggle">${["ALL","SECURITY","DESIGN","PERF_DB"].map(catBtn).join("")}</div>
+      <details class="disclose"${AUDIT_SEV !== "ALL" || AUDIT_LESSON !== "ALL" ? " open" : ""}>
+        <summary>위험도·레슨 필터</summary>
+        <div class="disclose-body">
+          <div class="seg-toggle">${["ALL","CRITICAL","HIGH","MEDIUM","LOW"].map(sevBtn).join("")}</div>
+          <div class="seg-toggle">${["ALL", ...lessons].map(lessonBtn).join("")}</div>
+        </div>
+      </details>
     </div>
     ${d.error ? `<div class="sec-box">${esc(d.error)}</div>` : ""}
     ${filtered.length ? filtered.map(it => {
@@ -721,30 +826,37 @@ function renderAudit() {
       const verdict = it.verdict === "suspected" ? `<span class="mini-chip">의심</span>` : "";
       const [fixText, ...fixCodeParts] = String(it.fix || "").split("\n");
       const fixCode = fixCodeParts.join("\n");
+      const sevText = SEV_KO[it.severity] || it.severity || "";
       return `
       <div class="finding-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-            <span class="sev-pill sev-${esc(it.severity)}">${esc(it.severity)}</span>
-            <span class="mono" style="font-size:11px;color:var(--muted);">${esc(it.id)}</span>
+        <div class="finding-head">
+          <div class="finding-head-left">
+            <span class="sev-pill sev-${esc(it.severity)}">${esc(sevText)}</span>
+            <span class="mono finding-id">${esc(it.id)}</span>
+            <strong class="finding-title">${esc(it.title)}</strong>
             ${verdict}
             ${it.lesson ? lessonChip(it.lesson) : ""}
-            <strong style="font-size:13px;color:var(--text);">${esc(it.title)}</strong>
           </div>
           <span class="line-jump mono" data-jump="${esc(it.file)}" data-line="${line}">${esc(it.file)}:${line}${func} →</span>
         </div>
-        <pre class="mini-pre mono" style="margin-bottom:7px;">${esc(it.snippet || "")}</pre>
+        <pre class="mini-pre mono finding-snippet">${esc(it.snippet || "")}</pre>
         ${it.what ? `<div class="finding-desc"><b>무엇인가요?</b> ${esc(it.what)}</div>` : ""}
-        <div class="finding-desc"><b>왜 위험한가요?</b> ${esc(it.risk || "")}</div>
-        <div class="finding-desc"><b>어떻게 고치나요?</b> ${esc(fixText)}${fixCode ? `<pre class="mini-pre mono">${esc(fixCode)}</pre>` : ""}</div>
-        ${it.verdict === "suspected" && it.caveat ? `<div class="finding-desc">이 경우엔 괜찮을 수도 있어요: ${esc(it.caveat)}</div>` : ""}
+        <details class="disclose">
+          <summary>이유와 고치는 법 보기</summary>
+          <div class="disclose-body">
+            <div class="finding-desc"><b>왜 위험한가요?</b> ${esc(it.risk || "")}</div>
+            <div class="finding-desc"><b>어떻게 고치나요?</b> ${esc(fixText)}${fixCode ? `<pre class="mini-pre mono">${esc(fixCode)}</pre>` : ""}</div>
+          </div>
+        </details>
+        ${it.verdict === "suspected" && it.caveat ? `<div class="caveat">이 경우엔 괜찮을 수도 있어요: ${esc(it.caveat)}</div>` : ""}
       </div>`;
-    }).join("") : `<div class="sec-box" style="text-align:center;padding:24px;color:var(--muted);">선택한 조건에 해당하는 진단이 없습니다.</div>`}
+    }).join("") : `<div class="empty-state">선택한 조건에 해당하는 진단이 없습니다.</div>`}
   `;
 }
 
 const RULE_CAT_GROUPS = { ALL: null, SEC: ["SEC"], TOC: ["TOC"], ENV: ["ENV"], LOG: ["LOG"], DTT: ["DES", "DB", "TST"] };
 const RULE_CAT_LABEL = { ALL: "전체", SEC: "SEC", TOC: "TOC", ENV: "ENV", LOG: "LOG", DTT: "설계·성능·테스트" };
+const SEV_KO = { CRITICAL: "치명", HIGH: "높음", MEDIUM: "중간", LOW: "낮음" };
 
 async function loadRules(force = false) {
   if (!force && RULES_DATA) { renderRules(); return; }
@@ -764,6 +876,11 @@ function setRulesCategory(cat) { RULES_CAT = cat; renderRules(); }
 function toggleRule(id) {
   if (RULES_EXPANDED.has(id)) RULES_EXPANDED.delete(id); else RULES_EXPANDED.add(id);
   renderRulesList();
+  if (typeof document.querySelectorAll === "function") {
+    document.querySelectorAll("#rulesList [data-rule-toggle]").forEach(h => {
+      if (h.dataset.ruleToggle === id) h.focus();
+    });
+  }
 }
 
 function filteredRules() {
@@ -790,15 +907,15 @@ function renderRules() {
     return `<button class="seg-btn ${RULES_CAT===key?'active':''}" data-rule-cat="${esc(key)}">${esc(RULE_CAT_LABEL[key])} (${count})</button>`;
   };
   body.innerHTML = `
-    <div class="score-hero">
+    <div class="sec-head">
       <div>
-        <strong style="font-size:14.5px;color:var(--text);">규칙 도감</strong>
-        <div style="font-size:12px;color:var(--muted);margin-top:4px;">분석기가 잡는 규칙 ${esc(total)}개를 검색하고 이 프로젝트에서 걸린 위치를 확인합니다.</div>
+        <div class="sec-head-title">규칙 도감</div>
+        <div class="sec-head-desc">분석기가 잡는 규칙 ${esc(total)}개를 검색하고 이 프로젝트에서 걸린 위치를 확인합니다.</div>
       </div>
-      <div class="seg-toggle">${["ALL","SEC","TOC","ENV","LOG","DTT"].map(catBtn).join("")}</div>
-    </div>
-    <div class="sec-box">
-      <input class="sb-input" id="rulesSearch" placeholder="ID·잡는 것·한계·고치는 법·강의 검색..." value="${esc(RULES_QUERY)}" />
+      <div class="sec-head-tools">
+        <input class="field-input" id="rulesSearch" placeholder="ID·잡는 것·한계·고치는 법·강의 검색..." value="${esc(RULES_QUERY)}" />
+        <div class="seg-toggle">${["ALL","SEC","TOC","ENV","LOG","DTT"].map(catBtn).join("")}</div>
+      </div>
     </div>
     <div id="rulesList"></div>
   `;
@@ -810,7 +927,7 @@ function renderRulesList() {
   if (!list || !RULES_DATA) return;
   const rules = filteredRules();
   if (!rules.length) {
-    list.innerHTML = `<div class="sec-box" style="text-align:center;padding:24px;color:var(--muted);">검색 결과가 없습니다.</div>`;
+    list.innerHTML = `<div class="empty-state">검색 결과가 없습니다.</div>`;
     return;
   }
   list.innerHTML = rules.map(renderRuleRow).join("");
@@ -822,20 +939,20 @@ function renderRuleRow(r) {
   const count = Number(r.finding_count) || 0;
   const countHtml = count
     ? `<span class="mini-chip rule-count">${esc(count)}건</span>`
-    : `<span class="mini-chip rule-count" style="color:var(--muted);">없음</span>`;
+    : `<span class="rule-count is-empty">없음</span>`;
   const lesson = r.lesson
     ? lessonChip(r.lesson)
     : `<span class="mini-chip" style="color:var(--muted);">강의 없음</span>`;
   const findings = Array.isArray(r.findings) ? r.findings : [];
   const detail = open ? `
     <div class="rule-detail">
-      <div class="finding-desc"><b>한계</b> ${esc(r.limits || "")}</div>
-      <div class="finding-desc"><b>고치는 법</b> ${esc(r.fix || "")}</div>
-      ${findings.length ? `<div class="finding-desc"><b>걸린 항목</b>${findings.map(f => `<span class="line-jump mono" data-jump="${esc(f.file)}" data-line="${Number(f.line) || 1}">${esc(f.file)}:${f.line != null ? esc(f.line) : "?"}${f.severity ? " · " + esc(f.severity) : ""} ${esc(f.title || "")}</span>`).join("")}</div>` : ""}
+      <div class="rule-block"><b>한계</b><div class="rule-block-body">${esc(r.limits || "")}</div></div>
+      <div class="rule-block"><b>고치는 법</b><div class="rule-block-body">${esc(r.fix || "")}</div></div>
+      ${findings.length ? `<div class="rule-block"><b>걸린 항목</b>${findings.map(f => `<div class="rule-finding"><span class="line-jump mono" data-jump="${esc(f.file)}" data-line="${Number(f.line) || 1}">${esc(f.file)}:${f.line != null ? esc(f.line) : "?"}${f.severity ? " · " + esc(SEV_KO[f.severity] || f.severity) : ""} ${esc(f.title || "")}</span></div>`).join("")}</div>` : ""}
     </div>` : "";
   return `
     <div class="finding-card">
-      <div class="rule-head" data-rule-toggle="${esc(id)}">
+      <div class="rule-head" data-rule-toggle="${esc(id)}" tabindex="0" role="button" aria-expanded="${open}">
         <span class="mini-chip">${esc(r.category || "")}</span>
         <span class="mono" style="font-weight:600;">${esc(id)}</span>
         ${lesson}
@@ -876,36 +993,42 @@ function renderAuditReport(d) {
   const rows = Array.isArray(d.rows) ? d.rows : [];
   const csvHref = `/api/diagnosis_report?format=csv&scope=${encodeURIComponent(scope)}&download=1`;
   const mdHref = `/api/diagnosis_report?format=md&scope=${encodeURIComponent(scope)}&download=1`;
+  const nowrapCols = { "번호": 1, "보안약점 유형": 1, "위험도": 1 };
+  const clipCols = { "진단 근거": 1, "조치 내용": 1, "확인 방법(테스트)": 1 };
   body.innerHTML = `
-    <div class="score-hero">
+    <div class="sec-head">
       <div>
-        <strong style="font-size:14.5px;color:var(--text);">진단·조치 결과표</strong>
-        <div style="font-size:12px;color:var(--muted);margin-top:4px;">KISA 보안약점 7개 유형 기준으로 진단 결과를 표로 정리합니다. <span class="mini-chip">행 ${esc(rows.length)}</span></div>
+        <div class="sec-head-title">진단·조치 결과표</div>
+        <div class="sec-head-desc">KISA 보안약점 7개 유형 기준으로 진단 결과를 표로 정리합니다. <span class="mini-chip">행 ${esc(rows.length)}</span></div>
       </div>
-      <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;">
+      <div class="sec-head-tools">
         <div class="seg-toggle">
           <button class="seg-btn ${scope === "security" ? "active" : ""}" data-report-scope="security">보안 약점만</button>
           <button class="seg-btn ${scope === "all" ? "active" : ""}" data-report-scope="all">설계·성능 포함</button>
         </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
-          <a class="btn btn-ghost" href="${esc(csvHref)}" download>CSV 내려받기</a>
-          <a class="btn btn-ghost" href="${esc(mdHref)}" download>Markdown 내려받기</a>
-          <button class="btn btn-ghost" data-report-copy="1">Markdown 복사</button>
-        </div>
+        <a class="btn btn-ghost" href="${esc(csvHref)}" download>CSV 내려받기</a>
+        <a class="btn btn-ghost" href="${esc(mdHref)}" download>Markdown 내려받기</a>
+        <button class="btn btn-ghost" data-report-copy="1">Markdown 복사</button>
       </div>
     </div>
     ${rows.length ? `
-      <div class="sec-box" style="overflow:auto;">
+      <div class="sec-box report-table-wrap">
         <table class="mini-table report-table">
           <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead>
           <tbody>${rows.map(row => `<tr>${cols.map(c => {
             const value = row[c] == null ? "" : row[c];
             const riskClass = c === "위험도" ? ({ "높음": "risk-high", "중간": "risk-mid", "낮음": "risk-low" }[value] || "") : "";
-            return `<td${riskClass ? ` class="${riskClass}"` : ""}>${esc(value)}</td>`;
+            if (clipCols[c]) {
+              const inner = c === "확인 방법(테스트)"
+                ? String(value).split(", ").filter(Boolean).map(t => `<div>${esc(t)}</div>`).join("")
+                : esc(value);
+              return `<td><div class="cell-clip" tabindex="0" data-clip>${inner}</div></td>`;
+            }
+            return `<td class="${nowrapCols[c] ? "nowrap-col " : ""}${riskClass}">${esc(value)}</td>`;
           }).join("")}</tr>`).join("")}</tbody>
         </table>
       </div>
-    ` : `<div class="sec-box">표에 넣을 진단이 없습니다.</div>`}
+    ` : `<div class="empty-state">표에 넣을 진단이 없습니다.</div>`}
   `;
 }
 
@@ -939,11 +1062,11 @@ function openSandbox(epId = "") {
 
 async function loadSandboxSpec(epId) {
   const body = document.getElementById("sandboxBody");
-  body.innerHTML = `<div style="text-align:center;padding:30px;color:var(--muted);">스펙과 샘플 데이터를 생성하는 중...</div>`;
+  body.innerHTML = `<div class="empty-state">스펙과 샘플 데이터를 생성하는 중...</div>`;
   const savedBase = localStorage.getItem("codemap_sb_base") || "http://127.0.0.1:8000";
   const res = await fetch(`/api/sandbox/spec?id=${encodeURIComponent(epId)}&base_url=${encodeURIComponent(savedBase)}`);
   SB_SPEC = await res.json();
-  if (SB_SPEC.error) { body.innerHTML = `<div style="color:var(--red);">${esc(SB_SPEC.error)}</div>`; return; }
+  if (SB_SPEC.error) { body.innerHTML = `<div class="empty-state" style="color:var(--red);">${esc(SB_SPEC.error)}</div>`; return; }
 
   const ep = SB_SPEC.endpoint;
   const hasBody = ["POST", "PUT", "PATCH"].includes(ep.method);
@@ -953,51 +1076,49 @@ async function loadSandboxSpec(epId) {
   body.innerHTML = `
     ${savedTok ? `
       <div class="jwt-bar">
-        <span> <b>로그인 JWT 토큰 자동 저장됨</b> (Authorization: Bearer 자동 주입 중)</span>
-        <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="saveJwt(''); loadSandboxSpec('${esc(ep.id)}');">토큰 비우기</button>
+        <span><b style="font-weight:600;">로그인 JWT 토큰 자동 저장됨</b> (Authorization: Bearer 자동 주입 중)</span>
+        <button class="btn btn-ghost" style="padding:2px var(--space-2);font-size:var(--fs-meta);" onclick="saveJwt(''); loadSandboxSpec('${esc(ep.id)}');">토큰 비우기</button>
       </div>` : ""}
     <div class="sb-grid">
       <div class="sec-box">
-        <div class="sec-title"><span> 요청 설정</span><span class="mono" style="color:var(--cyan);">${esc(ep.method)} ${esc(ep.full_path)}</span></div>
+        <div class="sec-title"><span>요청 설정</span><span class="mono" style="color:var(--accent);">${esc(ep.method)} ${esc(ep.full_path)}</span></div>
         <label class="sb-label">로컬 FastAPI 서버 주소 (127.0.0.1 / localhost 전용)</label>
         <input id="sbBaseUrl" class="sb-input mono" value="${esc(SB_SPEC.base_url)}" onchange="localStorage.setItem('codemap_sb_base', this.value)" />
 
         ${SB_SPEC.path_params.length ? `
           <label class="sb-label">경로 변수 (Path Params)</label>
-          ${SB_SPEC.path_params.map(pp => `<div style="display:flex;gap:6px;align-items:center;margin-bottom:5px;"><span class="mono" style="min-width:90px;font-size:12px;color:var(--cyan);">{${esc(pp.name)}}</span><input class="sb-input mono sb-path-param" data-name="${esc(pp.name)}" value="${esc(pp.sample)}" /></div>`).join("")}` : ""}
+          ${SB_SPEC.path_params.map(pp => `<div style="display:flex;gap:var(--space-2);align-items:center;margin-bottom:var(--space-1);"><span class="mono" style="min-width:90px;font-size:var(--fs-desc);color:var(--accent);">{${esc(pp.name)}}</span><input class="sb-input mono sb-path-param" data-name="${esc(pp.name)}" value="${esc(pp.sample)}" /></div>`).join("")}` : ""}
 
         ${SB_SPEC.query_params.length ? `
           <label class="sb-label">쿼리 파라미터 (Query Params)</label>
-          ${SB_SPEC.query_params.map(qp => `<div style="display:flex;gap:6px;align-items:center;margin-bottom:5px;"><span class="mono" style="min-width:90px;font-size:12px;color:var(--gold);">${esc(qp.name)}</span><input class="sb-input mono sb-query-param" data-name="${esc(qp.name)}" placeholder="${esc(qp.type)}${qp.optional ? ' (선택)' : ''}" value="${esc(qp.sample)}" /></div>`).join("")}` : ""}
+          ${SB_SPEC.query_params.map(qp => `<div style="display:flex;gap:var(--space-2);align-items:center;margin-bottom:var(--space-1);"><span class="mono" style="min-width:90px;font-size:var(--fs-desc);color:var(--gold);">${esc(qp.name)}</span><input class="sb-input mono sb-query-param" data-name="${esc(qp.name)}" placeholder="${esc(qp.type)}${qp.optional ? ' (선택)' : ''}" value="${esc(qp.sample)}" /></div>`).join("")}` : ""}
 
-        <label class="sb-label">Authorization JWT 토큰 ${SB_SPEC.requires_auth_hint ? '<span style="color:#ffe57f;">(인증 필요 API)</span>' : '(선택)'}</label>
+        <label class="sb-label">Authorization JWT 토큰 ${SB_SPEC.requires_auth_hint ? '<span style="color:var(--gold);">(인증 필요 API)</span>' : '(선택)'}</label>
         <input id="sbToken" class="sb-input mono" placeholder="/auth/token 로그인 실행 시 자동 채워집니다" value="${esc(savedTok)}" />
 
         ${hasBody ? `
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:var(--space-2);">
             <label class="sb-label" style="margin:0;">요청 본문 ${SB_SPEC.body_schema ? `(${esc(SB_SPEC.body_schema)})` : ""}</label>
-            <select id="sbBodyMode" class="api-select" style="min-width:130px;padding:3px 7px;font-size:11px;">
+            <select id="sbBodyMode" class="api-select" style="min-width:130px;padding:var(--space-1) var(--space-2);font-size:var(--fs-meta);">
               <option value="json" ${SB_SPEC.body_mode==='json'?'selected':''}>application/json</option>
               <option value="form" ${SB_SPEC.body_mode==='form'?'selected':''}>x-www-form-urlencoded (OAuth2)</option>
             </select>
           </div>
-          <textarea id="sbBodyJson" class="sb-textarea mono" style="margin-top:4px;">${esc(bodyJson)}</textarea>
+          <textarea id="sbBodyJson" class="sb-textarea mono" style="margin-top:var(--space-1);">${esc(bodyJson)}</textarea>
         ` : ""}
 
-        <div style="display:flex;gap:8px;margin-top:12px;">
-          <button class="btn btn-neon" style="flex:1;padding:9px;" onclick="runSandboxRequest()"> 요청 전송 (+ DB 변화 감지)</button>
-          <button class="btn" onclick="copyStudioText(document.getElementById('sbCurl').textContent, 'curl 명령어를 복사했습니다!')"> curl 복사</button>
+        <div style="display:flex;gap:var(--space-2);margin-top:var(--space-3);">
+          <button class="btn btn-ghost" style="flex:1;padding:var(--space-2);" onclick="runSandboxRequest()">요청 전송 (+ DB 변화 감지)</button>
+          <button class="btn btn-ghost" onclick="copyStudioText(document.getElementById('sbCurl').textContent, 'curl 명령어를 복사했습니다.')">curl 복사</button>
         </div>
-        <label class="sb-label" style="margin-top:12px;">터미널용 curl 명령어</label>
+        <label class="sb-label" style="margin-top:var(--space-3);">터미널용 curl 명령어</label>
         <pre id="sbCurl" class="mini-pre mono">${esc(SB_SPEC.curl)}</pre>
       </div>
 
       <div class="sec-box" id="sbResultBox">
-        <div class="sec-title"><span> 서버 응답 & 실제 DB 변화</span><span style="color:var(--muted);">대기 중</span></div>
-        <div style="padding:36px 14px;text-align:center;color:var(--muted);font-size:12.5px;line-height:1.6;">
-          요청을 전송하면 <b>HTTP 상태코드 · 응답 JSON</b>은 물론,<br/>
-          로그인 시 <b>JWT 토큰 자동 저장</b>과<br/>
-          <b>SQLite 실제 테이블 행 변화(INSERT/UPDATE/DELETE)</b>까지 함께 표시됩니다.
+        <div class="sec-title"><span>서버 응답 · 실제 DB 변화</span><span style="color:var(--muted);">대기 중</span></div>
+        <div class="empty-state">
+          요청을 전송하면 HTTP 상태코드와 응답 본문, 로그인 JWT 자동 저장, SQLite 테이블 행 변화를 함께 보여 줍니다.
         </div>
       </div>
     </div>
@@ -1007,25 +1128,25 @@ async function loadSandboxSpec(epId) {
 function renderDbDiffHtml(diff) {
   if (!diff || !diff.has_sqlite) return "";
   if (!diff.has_changes) {
-    return `<div class="db-diff-box"><strong style="font-size:12px;color:var(--muted);"> 실제 SQLite DB 변화 없음 (조회 전용 또는 변경 미발생)</strong></div>`;
+    return `<div class="db-diff-box"><div style="font-size:var(--fs-desc);color:var(--muted);">실제 SQLite DB 변화 없음 (조회 전용 또는 변경 미발생)</div></div>`;
   }
   const s = diff.summary;
   return `
     <div class="db-diff-box">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
-        <strong style="font-size:12.5px;color:#fff;"> 방금 요청으로 변한 실제 SQLite DB 행</strong>
-        <span class="mono" style="font-size:11px;">
-          <span style="color:#69f0ae;">+추가 ${s.inserted}</span> ·
-          <span style="color:#ffe57f;">~수정 ${s.updated}</span> ·
-          <span style="color:#ff8a80;">-삭제 ${s.deleted}</span>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-2);flex-wrap:wrap;gap:var(--space-2);">
+        <strong style="font-size:var(--fs-body);font-weight:600;color:var(--text);">방금 요청으로 변한 실제 SQLite DB 행</strong>
+        <span class="mono" style="font-size:var(--fs-meta);">
+          <span style="color:var(--green);">+추가 ${s.inserted}</span> ·
+          <span style="color:var(--gold);">~수정 ${s.updated}</span> ·
+          <span style="color:var(--red);">-삭제 ${s.deleted}</span>
         </span>
       </div>
       ${diff.changes.map(ch => `
-        <div style="margin-top:6px;">
-          <div class="mono" style="font-size:11.5px;color:var(--cyan);font-weight:800;">TABLE ${esc(ch.table)} (${ch.before_count}행 ${ch.after_count}행)</div>
-          ${ch.inserted.map(r => `<div class="diff-row-add mono"><b>+ INSERT:</b> ${esc(JSON.stringify(r))}</div>`).join("")}
-          ${ch.updated.map(u => `<div class="diff-row-upd mono"><b>~ UPDATE (${esc(ch.pk)}=${esc(u.pk)}):</b> ${Object.entries(u.fields).map(([k,v]) => `${esc(k)}: ${esc(v.before)} → ${esc(v.after)}`).join(", ")}</div>`).join("")}
-          ${ch.deleted.map(r => `<div class="diff-row-del mono"><b>- DELETE:</b> ${esc(JSON.stringify(r))}</div>`).join("")}
+        <div style="margin-top:var(--space-2);">
+          <div class="mono" style="font-size:var(--fs-desc);color:var(--accent);font-weight:600;">TABLE ${esc(ch.table)} (${ch.before_count}행 → ${ch.after_count}행)</div>
+          ${ch.inserted.map(r => `<div class="diff-row-add mono"><b style="font-weight:600;">+ INSERT:</b> ${esc(JSON.stringify(r))}</div>`).join("")}
+          ${ch.updated.map(u => `<div class="diff-row-upd mono"><b style="font-weight:600;">~ UPDATE (${esc(ch.pk)}=${esc(u.pk)}):</b> ${Object.entries(u.fields).map(([k,v]) => `${esc(k)}: ${esc(v.before)} → ${esc(v.after)}`).join(", ")}</div>`).join("")}
+          ${ch.deleted.map(r => `<div class="diff-row-del mono"><b style="font-weight:600;">- DELETE:</b> ${esc(JSON.stringify(r))}</div>`).join("")}
         </div>
       `).join("")}
     </div>
@@ -1055,16 +1176,16 @@ async function runSandboxRequest() {
   };
 
   const box = document.getElementById("sbResultBox");
-  box.innerHTML = `<div style="padding:30px;text-align:center;color:var(--cyan);"> ${esc(ep.method)} ${esc(resolvedPath)} 요청 전송 중...</div>`;
+  box.innerHTML = `<div class="empty-state">${esc(ep.method)} ${esc(resolvedPath)} 요청 전송 중...</div>`;
 
   const res = await fetch("/api/sandbox/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   const r = await res.json();
   if (r.curl && document.getElementById("sbCurl")) document.getElementById("sbCurl").textContent = r.curl;
 
   if (r.error) {
-    box.innerHTML = `<div class="sec-title"><span> 요청 실패</span><span class="status-badge st-5xx">연결 오류</span></div>
-      <div style="color:#ff9b9b;font-size:12.5px;margin-bottom:8px;"> ${esc(r.error)}</div>
-      ${r.diagnosis ? `<div style="color:#ffe57f;font-size:12px;"> ${esc(r.diagnosis)}</div>` : ""}`;
+    box.innerHTML = `<div class="sec-title"><span>요청 실패</span><span class="status-badge st-5xx">연결 오류</span></div>
+      <div style="color:var(--red);font-size:var(--fs-body);margin-bottom:var(--space-2);">${esc(r.error)}</div>
+      ${r.diagnosis ? `<div class="sb-diag-box">${esc(r.diagnosis)}</div>` : ""}`;
     return;
   }
 
@@ -1072,56 +1193,56 @@ async function runSandboxRequest() {
   if (r.extracted_token) {
     saveJwt(r.extracted_token);
     document.getElementById("sbToken").value = r.extracted_token;
-    tokenNotice = `<div style="font-size:12px;color:#69f0ae;background:rgba(0,230,118,0.12);border:1px solid #00e676;padding:7px 9px;border-radius:7px;margin-bottom:9px;"> <b>access_token 자동 감지 & 저장 완료!</b> 이제 다른 보호 API를 열면 Bearer 토큰이 자동으로 채워집니다.</div>`;
-    showToast(" JWT 로그인 토큰을 자동 저장했습니다!");
+    tokenNotice = `<div class="sb-token-notice"><b style="font-weight:600;">access_token을 자동으로 저장했습니다.</b> 이제 다른 보호 API를 열면 Bearer 토큰이 자동으로 채워집니다.</div>`;
+    showToast("JWT 로그인 토큰을 자동 저장했습니다.");
   }
 
   const stCls = r.status_code < 300 ? "st-2xx" : (r.status_code < 500 ? "st-4xx" : "st-5xx");
   box.innerHTML = `
-    <div class="sec-title"><span> 서버 응답 결과</span><span class="mono" style="color:var(--muted);">${r.elapsed_ms} ms</span></div>
+    <div class="sec-title"><span>서버 응답 결과</span><span class="mono" style="color:var(--muted);">${r.elapsed_ms} ms</span></div>
     ${tokenNotice}
-    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+    <div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;margin-bottom:var(--space-3);">
       <span class="status-badge ${stCls}">${r.status_code} ${esc(r.status_text || "")}</span>
-      <span class="mono" style="font-size:11.5px;color:#cbd5e1;word-break:break-all;">${esc(r.url)}</span>
+      <span class="mono text-path" style="font-size:var(--fs-desc);color:var(--muted);word-break:break-all;">${esc(r.url)}</span>
     </div>
-    <div style="font-size:12px;color:#ffe57f;background:rgba(255,214,0,0.08);border-left:3px solid var(--gold);padding:7px 9px;border-radius:6px;margin-bottom:10px;"> ${esc(r.diagnosis)}</div>
+    <div class="sb-diag-box">${esc(r.diagnosis)}</div>
     <label class="sb-label">응답 본문 (${r.is_json ? "JSON" : "TEXT"})</label>
-    <pre class="mini-pre mono" style="max-height:260px;color:#e2e8f0;">${esc(r.response_body || "(빈 응답)")}</pre>
+    <pre class="mini-pre mono" style="max-height:260px;color:var(--text);">${esc(r.response_body || "(빈 응답)")}</pre>
     ${renderDbDiffHtml(r.db_diff)}
   `;
 }
 
-/* ================== Alembic 타임라인 모달 ================== */
+/* ================== DB 변경 이력 모달 ================== */
 function openAlembic() { document.getElementById("alembicBg").classList.add("open"); loadAlembic(); }
 async function loadAlembic() {
   const body = document.getElementById("alembicBody");
-  body.innerHTML = `<div style="text-align:center;padding:34px;color:var(--muted);"> Alembic 이력 분석 중...</div>`;
+  body.innerHTML = `<div class="empty-state">DB 변경 이력을 분석하는 중...</div>`;
   const res = await fetch("/api/alembic");
   const d = await res.json();
   if (!d.initialized) {
-    body.innerHTML = `<div class="sec-box"><strong style="color:#fff;">Alembic 미초기화</strong><p style="font-size:12px;color:#cbd5e1;">${esc(d.guide)}</p></div>`;
+    body.innerHTML = `<div class="empty-state"><div>DB 변경 이력이 아직 초기화되지 않았습니다.</div><div style="margin-top:var(--space-2);color:var(--muted);">${esc(d.guide)}</div></div>`;
     return;
   }
   const drift = d.drift;
   let html = `
-    <div class="score-hero"><div>
-      <strong style="font-size:14.5px;color:${drift.is_synced ? '#69f0ae' : '#ffd180'};">${drift.is_synced ? " 모델과 마이그레이션이 동기화되어 있습니다" : " 미반영 모델 변경(Drift)이 감지되었습니다"}</strong>
-      <div style="font-size:12px;color:var(--muted);margin-top:4px;">리비전 총 <b>${d.revisions.length}개</b> · Head: <span class="mono" style="color:var(--cyan);">${esc(d.heads.join(", ") || "없음")}</span></div>
+    <div class="sec-head" style="margin-bottom:var(--space-3);"><div>
+      <div class="sec-head-title" style="color:${drift.is_synced ? 'var(--green)' : 'var(--gold)'};">${drift.is_synced ? "모델과 변경 이력이 동기화되어 있습니다" : "아직 반영되지 않은 모델 변경이 감지되었습니다"}</div>
+      <div class="sec-head-desc">리비전 총 ${d.revisions.length}개 · Head: <span class="mono" style="color:var(--accent);">${esc(d.heads.join(", ") || "없음")}</span></div>
     </div></div>`;
   if (!drift.is_synced) {
-    html += `<div class="sec-box" style="border-color:var(--orange);"><div class="sec-title"><span style="color:#ffd180;"> 미반영 모델 변경</span></div>
-      ${drift.unmigrated_tables.map(t => `<div style="font-size:12px;">• 새 테이블: <b class="mono">${esc(t.table)}</b> (${esc(t.file)}:${t.line})</div>`).join("")}
-      ${drift.unmigrated_columns.map(c => `<div style="font-size:12px;">• 새 컬럼: <b class="mono">${esc(c.table)}.${esc(c.column)}</b> (${esc(c.file)}:${c.line})</div>`).join("")}
+    html += `<div class="sec-box" style="border-color:var(--gold);"><div class="sec-title"><span style="color:var(--gold);">미반영 모델 변경</span></div>
+      ${drift.unmigrated_tables.map(t => `<div style="font-size:var(--fs-desc);">• 새 테이블: <b class="mono" style="font-weight:600;">${esc(t.table)}</b> (${esc(t.file)}:${t.line})</div>`).join("")}
+      ${drift.unmigrated_columns.map(c => `<div style="font-size:var(--fs-desc);">• 새 컬럼: <b class="mono" style="font-weight:600;">${esc(c.table)}.${esc(c.column)}</b> (${esc(c.file)}:${c.line})</div>`).join("")}
     </div>`;
   }
-  html += `<div style="border-left:2px solid #22324a;padding-left:2px;">` + d.revisions.map(r => `
+  html += `<div class="mig-timeline">` + d.revisions.map(r => `
     <div class="mig-item ${r.is_head ? 'head' : ''}">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
-        <div><span class="mini-chip">#${r.order}</span> <strong class="mono" style="color:#fff;">${esc(r.revision || r.name)}</strong> ${r.is_head ? '<span class="diff-badge diff-new">HEAD</span>' : ''} <span style="font-size:12px;color:#cbd5e1;margin-left:5px;">${esc(r.message)}</span></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);flex-wrap:wrap;margin-bottom:var(--space-1);">
+        <div><span class="mini-chip">#${r.order}</span> <strong class="mono" style="color:var(--text);font-weight:600;">${esc(r.revision || r.name)}</strong> ${r.is_head ? '<span class="mini-chip" style="color:var(--green);">HEAD</span>' : ''} <span style="font-size:var(--fs-desc);color:var(--muted);margin-left:var(--space-1);">${esc(r.message)}</span></div>
         <span class="line-jump mono" onclick="closeStudioModal('alembicBg'); jumpCode('${esc(r.file)}', 1);">${esc(r.name)} →</span>
       </div>
-      <div style="font-size:11px;color:var(--muted);margin-bottom:5px;">부모: <span class="mono">${esc(r.down_revision || "ROOT")}</span> · ${esc(r.mtime)}</div>
-      ${r.operations.map(op => `<div style="font-size:12px;color:#d8e8ff;">• ${esc(op.summary)}</div>`).join("")}
+      <div style="font-size:var(--fs-meta);color:var(--muted);margin-bottom:var(--space-1);">부모: <span class="mono">${esc(r.down_revision || "ROOT")}</span> · ${esc(r.mtime)}</div>
+      ${r.operations.map(op => `<div style="font-size:var(--fs-desc);color:var(--text);">• ${esc(op.summary)}</div>`).join("")}
     </div>`).join("") + `</div>`;
   body.innerHTML = html;
 }
@@ -1231,40 +1352,43 @@ function renderLiveErrorsModal() {
   const st = LIVE_ERR_STATE;
   const pipeCmd = "uvicorn app.main:app --reload 2>&1 | python devtools/live_errors.py --pipe";
   document.getElementById("liveErrBody").innerHTML = `
-    <div class="sec-box" style="border-color:rgba(0,229,255,0.35);">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
-        <strong style="font-size:12.5px;color:#fff;"> 서버 실시간 점멸 연결 명령어</strong>
-        <button class="btn" style="padding:3px 8px;font-size:11px;" onclick="copyStudioText('${esc(pipeCmd)}')"> 복사</button>
+    <details class="disclose" style="margin-bottom:var(--space-3);">
+      <summary>서버 실시간 에러 연결 명령어 보기</summary>
+      <div class="disclose-body">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:var(--space-2);">
+          <span style="color:var(--muted);">아래 명령으로 서버 출력을 연결합니다.</span>
+          <button class="btn btn-ghost" style="padding:var(--space-1) var(--space-2);font-size:var(--fs-meta);" onclick="copyStudioText('${esc(pipeCmd)}')">복사</button>
+        </div>
+        <pre class="mini-pre mono">${esc(pipeCmd)}</pre>
       </div>
-      <pre class="mini-pre mono">${esc(pipeCmd)}</pre>
-    </div>
+    </details>
     ${st.events.length ? st.events.map(ev => `
       <div class="finding-card" style="opacity:${ev.resolved ? 0.55 : 1};">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px;">
-          <div><span class="sev-pill ${ev.resolved ? 'sev-LOW' : 'sev-CRITICAL'}">${ev.resolved ? '해소됨' : esc(ev.severity)}</span> <span class="mono" style="font-size:11px;color:var(--muted);">${esc(ev.time_label)}</span> <strong style="color:#fff;">${esc(ev.title)}</strong></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);flex-wrap:wrap;margin-bottom:var(--space-1);">
+          <div><span class="sev-pill ${ev.resolved ? 'sev-LOW' : 'sev-CRITICAL'}">${ev.resolved ? '해소됨' : esc(deepSevLabel(ev.severity))}</span> <span class="mono" style="font-size:var(--fs-meta);color:var(--muted);">${esc(ev.time_label)}</span> <strong style="color:var(--text);font-weight:600;">${esc(ev.title)}</strong></div>
           ${ev.file ? `<span class="line-jump mono" onclick="closeStudioModal('liveErrBg'); jumpCode('${esc(ev.file)}', ${ev.line || 1});">${esc(ev.file)}:${ev.line || 1} →</span>` : ""}
         </div>
-        ${ev.diagnosis ? `<div style="font-size:12px;color:#ffe57f;"> ${esc(ev.diagnosis)}</div>` : ""}
-      </div>`).join("") : `<div style="text-align:center;padding:34px;color:var(--muted);">수신된 런타임 에러가 없습니다.</div>`}
+        ${ev.diagnosis ? `<div style="font-size:var(--fs-desc);color:var(--gold);">${esc(ev.diagnosis)}</div>` : ""}
+      </div>`).join("") : `<div class="empty-state">수신된 런타임 에러가 없습니다.</div>`}
   `;
 }
 
 function renderLiveLogs() {
   const body = document.getElementById("liveErrBody");
-  body.innerHTML = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px;">
-    <div class="seg-toggle">${LIVE_LEVELS.map(level => `<button class="seg-btn ${LIVE_LOG_LEVELS.includes(level) ? "active" : ""}" onclick="toggleLiveLevel('${level}')">${level}${LIVE_LOG_COUNTS[level] ? ` ${LIVE_LOG_COUNTS[level]}` : ""}</button>`).join("")}</div>
+  body.innerHTML = `<div style="display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;margin-bottom:var(--space-3);">
+    <div class="seg-toggle">${LIVE_LEVELS.map(level => `<button class="seg-btn ${LIVE_LOG_LEVELS.includes(level) ? "active" : ""}" style="font-size:var(--fs-body);" onclick="toggleLiveLevel('${level}')">${level}${LIVE_LOG_COUNTS[level] ? ` ${LIVE_LOG_COUNTS[level]}` : ""}</button>`).join("")}</div>
     <button class="btn btn-ghost" onclick="setLiveLevels(['WARNING','ERROR','CRITICAL'])">WARNING 이상</button><button class="btn btn-ghost" onclick="setLiveLevels([...LIVE_LEVELS])">전체</button>
     <input class="search-box" placeholder="로그 검색..." value="${esc(LIVE_LOG_QUERY)}" onchange="setLiveLogQuery(this.value)" />
     <button class="btn btn-ghost" onclick="LIVE_LOG_PAUSED = !LIVE_LOG_PAUSED; renderLiveErrorsModal()">${LIVE_LOG_PAUSED ? "다시 시작" : "일시정지"}</button>
     <button class="btn btn-ghost" onclick="LIVE_LOGS = []; renderLiveErrorsModal()">지우기</button>
   </div>
   ${LIVE_LOGS.length ? `<div id="liveLogList" class="sec-box" style="max-height:58vh;overflow:auto;" onscroll="LIVE_LOG_SCROLL = this.scrollHeight - this.scrollTop - this.clientHeight < 30">
-    ${LIVE_LOGS.map(log => { const tm = log.time_label || log.time || ""; const time = tm.includes("T") ? tm.slice(11, 19) : (tm.match(/\d{2}:\d{2}:\d{2}/) || [tm])[0]; const color = LIVE_LEVEL_COLORS[log.level] || "--text"; return `<div class="mini-pre mono" style="display:flex;gap:9px;align-items:flex-start;white-space:pre-wrap;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:5px 2px;">
+    ${LIVE_LOGS.map(log => { const tm = log.time_label || log.time || ""; const time = tm.includes("T") ? tm.slice(11, 19) : (tm.match(/\d{2}:\d{2}:\d{2}/) || [tm])[0]; const color = LIVE_LEVEL_COLORS[log.level] || "--text"; return `<div class="mini-pre mono" style="display:flex;gap:var(--space-2);align-items:flex-start;white-space:pre-wrap;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:var(--space-1) 2px;">
       <span style="color:var(${color});${log.level === "CRITICAL" ? "font-weight:600;" : ""}">${esc(time)} ${esc(log.level)}</span>
       ${log.file ? `<span class="line-jump mono" data-jump="${esc(log.file)}" data-line="1">${esc(log.logger)}</span>` : `<span>${esc(log.logger)}</span>`}
       <span style="flex:1;overflow-wrap:anywhere;">${esc(log.message)}</span>${log.request_id ? `<button class="mini-chip" data-req="${esc(log.request_id)}">req ${esc(log.request_id.slice(0, 8))}</button>` : ""}
     </div>`; }).join("")}
-  </div>` : `<div class="sec-box">로그가 아직 없습니다. <code>uvicorn main:app 2&gt;&amp;1 | python devtools/live_errors.py --pipe</code> 로 연결해 보세요 (P28)</div>`}
+  </div>` : `<div class="empty-state"><div>아직 수집된 로그가 없습니다. 아래 명령으로 서버 출력을 연결해 보세요 (P28).</div><pre class="mini-pre mono" style="margin-top:var(--space-2);text-align:left;">uvicorn main:app 2&gt;&amp;1 | python devtools/live_errors.py --pipe</pre></div>`}
   ${SHOW_HINTS ? `<div class="code-hint">DEBUG는 개발 중 자세히, INFO는 평소 흐름, WARNING은 이상한 징후, ERROR는 실패, CRITICAL은 서비스 중단급입니다. 운영에서는 보통 INFO 이상을 봅니다.</div>` : ""}`;
   const list = document.getElementById("liveLogList");
   if (list) list.addEventListener("click", (e) => {
@@ -1277,13 +1401,13 @@ function renderLiveLogs() {
 function renderLiveLogConfig() {
   const d = LIVE_LOG_CONFIG;
   const body = document.getElementById("liveErrBody");
-  if (!d) { body.innerHTML = `<div class="sec-box">로깅 설정을 불러오는 중...</div>`; return; }
-  if (d.error) { body.innerHTML = `<div class="sec-box">${esc(d.error)}</div>`; return; }
+  if (!d) { body.innerHTML = `<div class="empty-state">로깅 설정을 불러오는 중...</div>`; return; }
+  if (d.error) { body.innerHTML = `<div class="empty-state">${esc(d.error)}</div>`; return; }
   const s = d.summary || {};
-  body.innerHTML = `<div class="sec-box"><div style="display:flex;gap:5px;flex-wrap:wrap;">${[["스타일", s.style], ["수준", s.root_level], ["환경변수로 변경 가능", s.level_from_env], ["JSON 형식", s.structured_json], ["요청 ID", s.request_id]].map(([k,v]) => `<span class="mini-chip">${esc(k)}: ${esc(v == null ? "없음" : v)}</span>`).join("")}</div></div>
-    ${(d.levels_used ? Object.entries(d.levels_used) : []).map(([level, info]) => `<div class="sec-box"><strong>${esc(level)}</strong> <span class="code-pill cp-val">${esc(info.count || 0)}</span>${(info.locations || []).map(loc => `<span class="line-jump mono" data-jump="${esc(loc.file)}" data-line="${Number(loc.line) || 1}">${esc(loc.file)}:${loc.line}</span>`).join("")}</div>`).join("")}
-    ${(d.config_points || []).map(p => `<div class="sec-box"><strong>${esc(p.kind)}</strong> ${esc(p.detail || "")} <span class="line-jump mono" data-jump="${esc(p.file)}" data-line="${Number(p.line) || 1}">${esc(p.file)}:${p.line}</span></div>`).join("")}
-    ${(d.findings || []).map(f => `<div class="finding-card"><strong>${esc(f.title)}</strong> ${lessonChip(f.lesson || "P28")}<div>무엇인가요? ${esc(f.what)}</div><div>왜 중요한가요? ${esc(f.why)}</div><div>어떻게 고치나요? ${esc(f.fix)}</div></div>`).join("")}
+  body.innerHTML = `<div class="sec-head" style="margin-bottom:var(--space-3);"><div><div class="sec-head-title">로깅 설정 요약</div><div class="sec-head-desc">${[["스타일", s.style], ["수준", s.root_level], ["환경변수로 변경 가능", s.level_from_env], ["JSON 형식", s.structured_json], ["요청 ID", s.request_id]].map(([k,v]) => `${esc(k)}: ${esc(v == null ? "없음" : v)}`).join(" · ")}</div></div></div>
+    ${(d.levels_used ? Object.entries(d.levels_used) : []).map(([level, info]) => `<div class="sec-box"><strong style="font-weight:600;">${esc(level)}</strong> <span class="testmap-via">(${esc(info.count || 0)}건)</span> ${(info.locations || []).map(loc => `<span class="line-jump mono" style="margin-left:var(--space-2);" data-jump="${esc(loc.file)}" data-line="${Number(loc.line) || 1}">${esc(loc.file)}:${loc.line}</span>`).join("")}</div>`).join("")}
+    ${(d.config_points || []).map(p => `<div class="sec-box"><strong style="font-weight:600;">${esc(p.kind)}</strong> <span style="color:var(--muted);">${esc(p.detail || "")}</span> <span class="line-jump mono" data-jump="${esc(p.file)}" data-line="${Number(p.line) || 1}">${esc(p.file)}:${p.line}</span></div>`).join("")}
+    ${(d.findings || []).map(f => `<div class="finding-card"><div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;"><strong style="font-weight:600;">${esc(f.title)}</strong> ${lessonChip(f.lesson || "P28")}</div><div class="finding-desc"><b>무엇인가요?</b> ${esc(f.what)}</div><details class="disclose" style="margin-top:var(--space-2);"><summary>왜 중요한가요 · 어떻게 고치나요</summary><div class="disclose-body"><div><b>왜 중요한가요?</b> ${esc(f.why)}</div><div style="margin-top:var(--space-1);"><b>어떻게 고치나요?</b> ${esc(f.fix)}</div></div></details></div>`).join("")}
     ${(d.warnings || []).map(w => `<div class="sec-box">${esc(w)}</div>`).join("")}`;
 }
 
