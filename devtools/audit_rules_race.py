@@ -104,6 +104,8 @@ def _rule_duplicate_add(ctx: Any, models: dict[str, ast.ClassDef]) -> None:
         queries: dict[str, tuple[ast.AST, str, set[str], str]] = {}
         for n in ast.walk(fn):
             if isinstance(n, (ast.Assign, ast.AnnAssign)):
+                if n.value is None:
+                    continue
                 info = _query_info(n.value)
                 targets = n.targets if isinstance(n, ast.Assign) else [n.target]
                 if info:
@@ -167,56 +169,59 @@ def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any])
                    if isinstance(n, ast.ClassDef) and n.name in model_names}
     # shortcut: 비동기(await) 사이 끼어듦·이벤트 루프 내 경쟁·다중 테이블 불변식은 보지 않으며, 지원 요구가 생기면 보강합니다.
     for rel, tree, lines in parsed:
-        _rule_duplicate_add(SimpleNamespace(rel=rel, tree=tree, lines=lines, add_finding=add_finding), model_nodes)
-        for fn in _functions(tree):
-            known = _orm_vars(fn, model_names)
-            writes = _writes(fn, known)
-            local_reads = {}
-            for assign in ast.walk(fn):
-                if isinstance(assign, (ast.Assign, ast.AnnAssign)):
-                    ref = _attr(assign.value)
-                    targets = assign.targets if isinstance(assign, ast.Assign) else [assign.target]
-                    if ref and ref[0] in known:
-                        local_reads.update({t.id: ref for t in targets if isinstance(t, ast.Name)})
-            safe_models = models
-            if _safe(fn, {a for _, (_, a) in writes}, safe_models):
-                continue
-            checks = []
-            for n in ast.walk(fn):
-                if not isinstance(n, ast.If):
+        try:
+            _rule_duplicate_add(SimpleNamespace(rel=rel, tree=tree, lines=lines, add_finding=add_finding), model_nodes)
+            for fn in _functions(tree):
+                known = _orm_vars(fn, model_names)
+                writes = _writes(fn, known)
+                local_reads = {}
+                for assign in ast.walk(fn):
+                    if isinstance(assign, (ast.Assign, ast.AnnAssign)):
+                        ref = _attr(assign.value)
+                        targets = assign.targets if isinstance(assign, ast.Assign) else [assign.target]
+                        if ref and ref[0] in known:
+                            local_reads.update({t.id: ref for t in targets if isinstance(t, ast.Name)})
+                safe_models = models
+                if _safe(fn, {a for _, (_, a) in writes}, safe_models):
                     continue
-                refs = {_attr(x) for x in ast.walk(n.test)}
-                refs = {x for x in refs if x and x[0] in known}
-                refs.update(local_reads[x.id] for x in ast.walk(n.test) if isinstance(x, ast.Name) and x.id in local_reads)
-                following = [w for w, ref in writes if w.lineno > n.lineno and ref in refs]
-                for call in (c for c in ast.walk(fn) if isinstance(c, ast.Call) and c.lineno > n.lineno):
-                    callee = caller._callee(caller.mods[rel], call.func)
-                    target = funcs.get(callee) if callee else None
-                    if not target:
+                checks = []
+                for n in ast.walk(fn):
+                    if not isinstance(n, ast.If):
                         continue
-                    params = [a.arg for a in target.args.posonlyargs + target.args.args]
-                    passed = {params[i] for i, arg in enumerate(call.args) if i < len(params) and isinstance(arg, ast.Name) and any(arg.id == owner for owner, _ in refs)}
-                    target_writes = _writes(target, _orm_vars(target, model_names) | passed)
-                    if target_writes and not _safe(target, {attr for _, (_, attr) in target_writes}, models):
-                        following.extend(call for ref in refs if any(target_ref[1] == ref[1] for _, target_ref in target_writes))
-                if following:
-                    checks.append((n, refs, following))
-            checks = [check for check in checks if not any(
-                later.lineno > check[0].lineno and check[1] & later_refs and
-                {id(w) for w in check[2]} & {id(w) for w in later_writes}
-                for later, later_refs, later_writes in checks)]
-            emitted: set[int] = set()
-            for check, refs, following in checks:
-                line = check.lineno
-                severity = "LOW" if re.search(r"\b(?:threading|asyncio)\.Lock\s*\(|\bwith\s+\w*lock\w*\s*:", ast.unparse(fn), re.I) else "HIGH"
-                title = f"경쟁 조건(TOCTOU) 의심 — 재고를 확인한 뒤 줄이는 사이에 다른 요청이 끼어들 수 있습니다 ({fn.name})"
-                if severity == "LOW":
-                    title += " (프로세스 내 락 — 서버를 여러 개 띄우면 소용없음)"
-                _emit(add_finding, "TOC-001", severity, rel, line, fn.name, title, lines[line - 1] if line <= len(lines) else "")
-                emitted.update(id(w) for w in following)
-            for write, (owner, attr) in writes:
-                if id(write) in emitted or any(check.lineno < write.lineno and attr in {a for _, a in refs} for check, refs, _ in checks):
-                    continue
-                _emit(add_finding, "TOC-001", "MEDIUM", rel, write.lineno, fn.name,
-                      "덮어쓰기 손실 의심 — 동시에 두 요청이 같은 값을 읽고 각각 더하면 한 번이 사라집니다",
-                      lines[write.lineno - 1] if write.lineno <= len(lines) else "")
+                    refs = {_attr(x) for x in ast.walk(n.test)}
+                    refs = {x for x in refs if x and x[0] in known}
+                    refs.update(local_reads[x.id] for x in ast.walk(n.test) if isinstance(x, ast.Name) and x.id in local_reads)
+                    following = [w for w, ref in writes if w.lineno > n.lineno and ref in refs]
+                    for call in (c for c in ast.walk(fn) if isinstance(c, ast.Call) and c.lineno > n.lineno):
+                        callee = caller._callee(caller.mods[rel], call.func)
+                        target = funcs.get(callee) if callee else None
+                        if not target:
+                            continue
+                        params = [a.arg for a in target.args.posonlyargs + target.args.args]
+                        passed = {params[i] for i, arg in enumerate(call.args) if i < len(params) and isinstance(arg, ast.Name) and any(arg.id == owner for owner, _ in refs)}
+                        target_writes = _writes(target, _orm_vars(target, model_names) | passed)
+                        if target_writes and not _safe(target, {attr for _, (_, attr) in target_writes}, models):
+                            following.extend(call for ref in refs if any(target_ref[1] == ref[1] for _, target_ref in target_writes))
+                    if following:
+                        checks.append((n, refs, following))
+                checks = [check for check in checks if not any(
+                    later.lineno > check[0].lineno and check[1] & later_refs and
+                    {id(w) for w in check[2]} & {id(w) for w in later_writes}
+                    for later, later_refs, later_writes in checks)]
+                emitted: set[int] = set()
+                for check, refs, following in checks:
+                    line = check.lineno
+                    severity = "LOW" if re.search(r"\b(?:threading|asyncio)\.Lock\s*\(|\bwith\s+\w*lock\w*\s*:", ast.unparse(fn), re.I) else "HIGH"
+                    title = f"경쟁 조건(TOCTOU) 의심 — 재고를 확인한 뒤 줄이는 사이에 다른 요청이 끼어들 수 있습니다 ({fn.name})"
+                    if severity == "LOW":
+                        title += " (프로세스 내 락 — 서버를 여러 개 띄우면 소용없음)"
+                    _emit(add_finding, "TOC-001", severity, rel, line, fn.name, title, lines[line - 1] if line <= len(lines) else "")
+                    emitted.update(id(w) for w in following)
+                for write, (owner, attr) in writes:
+                    if id(write) in emitted or any(check.lineno < write.lineno and attr in {a for _, a in refs} for check, refs, _ in checks):
+                        continue
+                    _emit(add_finding, "TOC-001", "MEDIUM", rel, write.lineno, fn.name,
+                          "덮어쓰기 손실 의심 — 동시에 두 요청이 같은 값을 읽고 각각 더하면 한 번이 사라집니다",
+                          lines[write.lineno - 1] if write.lineno <= len(lines) else "")
+        except Exception:
+            continue

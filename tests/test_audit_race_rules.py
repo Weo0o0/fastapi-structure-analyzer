@@ -491,6 +491,19 @@ class RaceRuleTests(unittest.TestCase):
                          [("TOC-001", "HIGH", "app/routes.py", "reserve_inline")])
         self.assertEqual([f for f in res["findings"] if f["file"] == "app/broken.py"], [])
 
+    def test_uninitialized_annotation_keeps_same_and_other_file_findings(self):
+        annotated = CASE10_LOAN_TP.replace(
+            "    existing = db.query(Loan)", "    marker: int\n    existing = db.query(Loan)", 1
+        )
+        res = self.audit({
+            "app/routes.py": ROUTE_HEAD + annotated,
+            "app/other.py": ROUTE_HEAD + CASE10_LOAN_TP.replace("loan_book", "other_loan_book"),
+        })
+        self.assertEqual(
+            {(f["file"], f["func"]) for f in self.toc(res)},
+            {("app/routes.py", "loan_book"), ("app/other.py", "other_loan_book")},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
