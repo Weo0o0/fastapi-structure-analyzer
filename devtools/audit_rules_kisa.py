@@ -164,6 +164,110 @@ def _is_allowlisted_fstring(node: ast.JoinedStr, allowed: set[str], constants: s
     return bool(fields) and all((isinstance(v,ast.Subscript) and isinstance(v.value,ast.Name) and v.value.id in allowed) or (isinstance(v,ast.Name) and v.id in constants|literals) for v in fields)
 
 
+def _rule_secret(ctx: Any) -> None:
+    for n in ast.walk(ctx.tree):
+        if isinstance(n, ast.Call) and _call_name(n).split(".")[-1] in ("encode", "decode") and "jwt" in _call_name(n).lower() and len(n.args) > 1:
+            key=n.args[1]
+            if isinstance(key,ast.Constant) and isinstance(key.value,str) and key.value.strip():
+                _emit(ctx,"SEC-001","CRITICAL","JWT 서명 키가 코드에 그대로 적혀 있습니다",n.lineno,"코드의 서명 키가 유출되면 공격자가 유효한 토큰을 만들 수 있습니다.")
+    for node in ctx.tree.body:
+        if not isinstance(node,ast.ClassDef) or not any("BaseSettings" in _text(b) for b in node.bases): continue
+        for item in node.body:
+            if isinstance(item,ast.AnnAssign) and isinstance(item.target,ast.Name) and re.search(r"password|passwd|pwd|secret|api_?key|jwt_?secret|private_?key|access_?key|client_?secret",item.target.id,re.I) and isinstance(item.value,ast.Constant) and isinstance(item.value.value,str) and item.value.value.strip() and len(item.value.value.strip())>=4 and item.value.value.strip().lower() not in ("none","null","true","false","changeme_example","[masked]") and not item.value.value.strip().lower().startswith(("your_","example")):
+                _emit(ctx,"SEC-001","CRITICAL",f"민감 시크릿 하드코딩 ({item.target.id})",item.lineno,"설정 클래스의 기본 시크릿이 소스에 포함되어 유출될 수 있습니다.")
+
+
+def _rule_path(ctx: Any) -> None:
+    allowlists={n.targets[0].id for n in ctx.tree.body if isinstance(n,ast.Assign) and isinstance(n.value,ast.Dict) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name)}
+    for fn in _functions(ctx.tree):
+        tainted = _tainted_params(fn)
+        aliases: set[str] = set()
+        src = ast.get_source_segment("\n".join(ctx.lines), fn) or ""
+        safe = bool(re.search(r"\.resolve\(\).*is_relative_to|commonpath|secure_filename|basename", src, re.S))
+        for n in ast.walk(fn):
+            if isinstance(n, (ast.Assign, ast.AnnAssign)):
+                val=n.value; targets=n.targets if isinstance(n, ast.Assign) else [n.target]
+                allowlisted=isinstance(val,ast.Subscript) and isinstance(val.value,ast.Name) and val.value.id in allowlists
+                if not allowlisted and (_expr_tainted(val, tainted, ("basename", "secure_filename", ".name", "int", "float", "bool", "len", "uuid.UUID")) or (isinstance(val, ast.Call) and _call_name(val).endswith("join") and _expr_tainted(val, tainted))):
+                    aliases.update(t.id for t in targets if isinstance(t, ast.Name))
+            if isinstance(n, ast.Call):
+                name=_call_name(n)
+                sink = name.split(".")[-1] in {"FileResponse", "open", "read_text", "read_bytes", "write_text", "write_bytes", "unlink", "send_file", "remove", "rename", "copy", "copyfile", "move"}
+                if not sink or not n.args: continue
+                arg=n.args[-1] if name.endswith(("copy", "copyfile", "move", "rename")) else n.args[0]
+                if safe or not (_expr_tainted(arg, tainted,("basename","secure_filename",".name")) or bool(names_in(arg)&aliases)): continue
+                if isinstance(arg, ast.BinOp) and isinstance(arg.op, ast.Div) and not _expr_tainted(arg.right, tainted): continue
+                _emit(ctx,"SEC-010","HIGH",f"경로 조작 의심 — 사용자 입력이 파일 경로에 들어갑니다 ({fn.name})",n.lineno,"입력 파일명이 기준 폴더 밖의 파일을 가리킬 수 있습니다.")
+
+
+def _rule_xss(ctx: Any) -> None:
+    for fn in _functions(ctx.tree):
+        tainted=_tainted_params(fn)
+        html_route=any("HTMLResponse" in _text(d) for d in fn.decorator_list)
+        for n in ast.walk(fn):
+            if not isinstance(n,ast.Call): continue
+            name=_call_name(n)
+            hit = name.endswith(("HTMLResponse", "Markup", "Template")) and any(_expr_tainted(a,tainted,("html.escape","markupsafe.escape","escape","quote")) for a in n.args)
+            hit |= name.endswith("Response") and any(k.arg=="media_type" and isinstance(k.value,ast.Constant) and "html" in str(k.value.value) for k in n.keywords) and bool(n.args) and _expr_tainted(n.args[0],tainted)
+            if hit: _emit(ctx,"SEC-011","HIGH",f"XSS 의심 — 사용자 입력이 HTML에 포함됩니다 ({fn.name})",n.lineno,"브라우저가 삽입된 입력을 HTML로 해석할 수 있습니다.")
+        if html_route:
+            for n in ast.walk(fn):
+                if isinstance(n,ast.Return) and n.value and _expr_tainted(n.value,tainted): _emit(ctx,"SEC-011","HIGH",f"XSS 의심 — 사용자 입력이 HTML에 포함됩니다 ({fn.name})",n.lineno,"브라우저가 삽입된 입력을 HTML로 해석할 수 있습니다.")
+
+
+def _rule_upload(ctx: Any) -> None:
+    for fn in _functions(ctx.tree):
+        args=[*fn.args.args,*fn.args.kwonlyargs]
+        uploads={a.arg for a in args if "UploadFile" in _text(a.annotation)}
+        if not uploads: continue
+        src=ast.get_source_segment("\n".join(ctx.lines),fn) or ""
+        if not re.search(r"\.write\(|\.save\(|open\([^\n]*['\"]wb|copyfileobj",src): continue
+        ext=bool(re.search(r"suffix|splitext|endswith",src) or (".filename" in src and re.search(r"\bin\b|==",src)))
+        size=bool(re.search(r"\.read\([^)]*\+\s*1|len\([^)]*\)\s*>|status_code\s*=\s*413|\.size\s*>",src))
+        magic=bool(re.search(r"startswith\(\s*(?:b|[A-Z_]\w*)|\[:\s*\w+\]\s*==\s*b|imghdr|filetype|magic\.from|Image\.open",src))
+        miss=[label for label,ok in (("확장자",ext),("크기",size),("매직넘버",magic)) if not ok]
+        if miss:
+            sev={3:"HIGH",2:"MEDIUM",1:"LOW"}[len(miss)]
+            _emit(ctx,"SEC-012",sev,f"업로드 검증 누락 의심 — {'·'.join(miss)} ({fn.name})",fn.lineno,"업로드 파일의 형식과 크기를 확인하지 않고 저장합니다.")
+
+
+def _rule_command(ctx: Any) -> None:
+    constants={t.id for n in ctx.tree.body if isinstance(n,ast.Assign) and isinstance(n.value,ast.Constant) and isinstance(n.value.value,str) for t in n.targets if isinstance(t,ast.Name)}
+    for fn in _functions(ctx.tree):
+        tainted=_tainted_params(fn)
+        for n in ast.walk(fn):
+            if not isinstance(n,ast.Call): continue
+            name=_call_name(n); short=name.split(".")[-1]
+            shell=any(k.arg=="shell" and _text(k.value)=="True" for k in n.keywords)
+            sink=short in ("system","popen","getoutput","getstatusoutput") or (short in ("run","call","check_call","check_output","Popen") and shell)
+            if not sink or not n.args: continue
+            arg=n.args[0]
+            if isinstance(arg,ast.List): continue
+            if (isinstance(arg,ast.Constant) and isinstance(arg.value,str)) or (isinstance(arg,ast.Name) and arg.id in constants): continue
+            if _fully_sanitized(arg,tainted,"shlex.quote"): continue
+            if _expr_tainted(arg,tainted,("shlex.quote",)):
+                _emit(ctx,"SEC-013","CRITICAL",f"OS 명령어 삽입 의심 — 입력이 명령에 포함됩니다 ({fn.name})",n.lineno,"입력 문자열이 셸 명령의 일부로 실행될 수 있습니다.")
+            elif not isinstance(arg,ast.Constant):
+                _emit(ctx,"SEC-013","HIGH",f"OS 명령어 삽입 의심 — 동적 명령을 셸로 실행합니다 ({fn.name})",n.lineno,"동적으로 만든 셸 명령은 안전성을 확인하기 어렵습니다.")
+
+
+def _rule_auth(root: Path, proj: dict[str,Any], add: Callable[...,Any]) -> None:
+    try:
+        import auth_matrix
+        matrix=auth_matrix.analyze_auth_matrix(root).get("endpoints",[])
+    except Exception: return
+    for ep in matrix:
+        path=ep.get("full_path",""); method=ep.get("method",""); fn=ep.get("func_name","")
+        if method in ("GET","PUT","PATCH","DELETE") and "{" in path and (ep.get("level")=="AUTH_REQUIRED" or 401 in ep.get("error_codes",[])) and not ep.get("has_owner_guard") and not ep.get("role_deps"):
+            add("SEC-014","HIGH","SECURITY",f'부적절한 인가 의심 — 로그인만 확인하고 "내 것인지"는 확인하지 않습니다 ({fn})',ep["file"],ep["line"],f"def {fn}","인증만으로는 사용자가 요청한 자료의 소유권이 보장되지 않습니다.",FIX["SEC-014"],what=WHAT["SEC-014"])
+    for rel,tree,lines in _parse_project(root,proj):
+        for fn in _functions(tree):
+            src=ast.get_source_segment("\n".join(lines),fn) or ""
+            if not re.search(r"(?:owner_id|user_id|author_id|created_by|member_id|borrower_id)\s*(?:!=|==)\s*\w+\.id|\w+\.id\s*(?:!=|==)\s*(?:\w+\.)?(?:owner_id|user_id)",src): continue
+            for n in ast.walk(fn):
+                if isinstance(n,ast.Raise) and "403" in _text(n): _emit(SimpleNamespace(rel=rel,tree=tree,lines=lines,add_finding=add),"SEC-014","LOW",f"403보다 404가 안전합니다 — 남의 자료가 있는 사실이 드러납니다 ({fn.name})",n.lineno,"403 응답은 자료의 존재 여부를 노출할 수 있습니다.")
+
+
 def _parse_project(root: Path, proj: dict[str,Any]):
     for f in proj.get("files",[])[:5000]:
         rel=f["path"]
@@ -176,6 +280,79 @@ def _parse_project(root: Path, proj: dict[str,Any]):
         except (SyntaxError,OSError,ValueError): continue
 
 
+def _rule_password(ctx: Any) -> None:
+    for n in ast.walk(ctx.tree):
+        if isinstance(n,ast.Call) and _call_name(n).lower().endswith("cryptcontext") and re.search(r"plaintext|md5_crypt|des_crypt",_text(n),re.I):
+            _emit(ctx,"SEC-015","HIGH","약한 비밀번호 해시 방식 의심",n.lineno,"평문 또는 빠른 해시 방식은 비밀번호를 추측하기 쉽습니다.")
+    for fn in _functions(ctx.tree):
+        for n in ast.walk(fn):
+            if isinstance(n,ast.Call):
+                name=_call_name(n).lower()
+                if re.search(r"hashlib\.(md5|sha1|sha256|sha512)$",name) and n.args and re.search(r"password|passwd|pwd",_text(n.args[0]),re.I):
+                    alg=name.rsplit(".",1)[-1]; sev="MEDIUM" if alg in ("sha256","sha512") else "HIGH"
+                    _emit(ctx,"SEC-015",sev,f"비밀번호 약한 해시 의심 — {alg} 사용 ({fn.name})",n.lineno,"빠른 해시는 대량 대입으로 원래 비밀번호를 찾기 쉽습니다.")
+                if name.endswith("cryptcontext") and "plaintext" in _text(n): _emit(ctx,"SEC-015","HIGH",f"평문 비밀번호 처리 의심 ({fn.name})",n.lineno,"비밀번호가 해시되지 않거나 약한 방식으로 처리될 수 있습니다.")
+                for kw in n.keywords:
+                    if kw.arg and "password" in kw.arg.lower() and isinstance(kw.value,ast.Attribute) and kw.value.attr.lower() in ("password","passwd","pwd") and not re.search(r"hash|pbkdf|bcrypt|argon|scrypt",_text(kw.value),re.I):
+                        _emit(ctx,"SEC-015","HIGH",f"비밀번호 평문 저장 의심 ({fn.name})",n.lineno,"평문 비밀번호가 데이터베이스에 저장됩니다.")
+            if isinstance(n,ast.Compare) and (".password" in _text(n) or ".passwd" in _text(n)) and any(isinstance(o,(ast.Eq,ast.NotEq)) for o in n.ops):
+                _emit(ctx,"SEC-015","HIGH",f"비밀번호 직접 비교 의심 ({fn.name})",n.lineno,"평문 또는 빠른 비교는 비밀번호 저장 방식을 노출합니다.")
+    for cls in (n for n in ctx.tree.body if isinstance(n,ast.ClassDef) and any(_text(b).split(".")[-1]=="Base" for b in n.bases)):
+        for n in cls.body:
+            if isinstance(n,(ast.Assign,ast.AnnAssign)) and re.search(r"\bpassword\b",_text(n.targets[0] if isinstance(n,ast.Assign) else n.target),re.I) and re.search(r"Column|mapped_column",_text(n.value),re.I):
+                _emit(ctx,"SEC-015","LOW","비밀번호 컬럼 의심 — 해시 저장인지 확인하세요",n.lineno,"컬럼 이름만으로 평문 저장 여부를 확인할 수 없습니다.")
+
+
+def _rule_login(ctx: Any) -> None:
+    helper_names={n.name for n in _functions(ctx.tree) if re.search(r"limiter|rate_limit|ratelimit|throttle|login_guard|check_allowed|lockout|failed_attempts|too_many|slowapi|RateLimiter",n.name,re.I) or "429" in (ast.get_source_segment("\n".join(ctx.lines),n) or "")}
+    for fn in _functions(ctx.tree):
+        if not _is_route(fn): continue
+        deco=" ".join(_text(d) for d in fn.decorator_list)
+        path=next((_text(d.args[0]).strip("'\"") for d in fn.decorator_list if isinstance(d,ast.Call) and d.args and isinstance(d.args[0],ast.Constant)),"")
+        if not re.search(r"login|signin|authenticate|token|oauth",path+fn.name,re.I): continue
+        body=ast.get_source_segment("\n".join(ctx.lines),fn) or ""
+        calls={_text(n.func).split(".")[-1] for n in ast.walk(fn) if isinstance(n,ast.Call)}
+        if re.search(r"429|limiter|rate_limit|ratelimit|throttle|login_guard|check_allowed|lockout|failed_attempts|too_many|slowapi|RateLimiter",body+deco,re.I) or calls&helper_names: continue
+        _emit(ctx,"SEC-016","MEDIUM",f"로그인 시도 제한 누락 의심 ({fn.name})",fn.lineno,"비밀번호를 무제한으로 대입할 수 있고 IP 제한도 프록시 설정에 따라 잘못 동작할 수 있습니다.")
+
+
+def _rule_xff(ctx: Any) -> None:
+    for fn in _functions(ctx.tree):
+        lines=ast.get_source_segment("\n".join(ctx.lines),fn) or ""
+        for n in ast.walk(fn):
+            if not isinstance(n,ast.Call) or "x-forwarded-for" not in _text(n).lower(): continue
+            tail="\n".join(lines.splitlines()[max(0,n.lineno-fn.lineno):])
+            if re.search(r"(?:ip|addr|client|remote|host)\w*\s*=\s*[^\n]*x-forwarded-for",lines,re.I) and re.search(r"(?:limit|guard|check|block|ban|allow|throttle)\w*\s*\(",tail,re.I):
+                _emit(ctx,"SEC-019","MEDIUM",f"X-Forwarded-For 신뢰 의심 ({fn.name})",n.lineno,"클라이언트가 전달한 헤더는 위조할 수 있습니다.")
+
+
+def _rule_errors(ctx: Any) -> None:
+    for n in ast.walk(ctx.tree):
+        if isinstance(n,ast.Call):
+            name=_call_name(n)
+            if name.split(".")[-1]=="FastAPI" and any(k.arg=="debug" and _text(k.value)=="True" for k in n.keywords):
+                _emit(ctx,"SEC-017","HIGH","디버그 모드 노출 의심",n.lineno,"디버그 응답은 내부 설정과 스택 정보를 노출할 수 있습니다.")
+            if name.endswith(("breakpoint", "pdb.set_trace")):
+                _emit(ctx,"SEC-017","MEDIUM","디버거 호출 노출 의심",n.lineno,"운영 환경에서 디버거가 멈춤점이나 대화형 접근을 노출할 수 있습니다.")
+        if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)):
+            route=" ".join(_text(d) for d in n.decorator_list).lower()
+            body=ast.get_source_segment("\n".join(ctx.lines),n) or ""
+            if "get" in route and re.search(r"debug|/env|config|settings|internal",route,re.I) and re.search(r"os\.environ|settings|config|getenv|secret|model_dump|\.dict\(",body,re.I):
+                _emit(ctx,"SEC-017","HIGH","디버그/설정 정보를 돌려주는 엔드포인트 의심",n.lineno,"설정 응답에 시크릿이나 내부 정보를 포함할 수 있습니다.")
+            if not any(isinstance(x,ast.ExceptHandler) for x in ast.walk(n)): continue
+            for c in ast.walk(n):
+                if isinstance(c,ast.Return) and c.value and re.search(r"str\(e\)|repr\(e\)|e\.args|traceback\.format",_text(c.value)):
+                    severe="HIGH" if "traceback" in _text(c.value) else "MEDIUM"
+                    _emit(ctx,"SEC-017",severe,f"오류 정보 노출 의심 ({n.name})",c.lineno,"예외 메시지에 내부 구현 정보가 포함될 수 있습니다.")
+                if not isinstance(c,ast.Call) or not any(s in _call_name(c) for s in ("HTTPException","JSONResponse","Response")): continue
+                rendered=_text(c)
+                if "traceback.format_exc" in rendered or "traceback.format_exception" in rendered: _emit(ctx,"SEC-017","HIGH",f"오류 정보 노출 의심 — 스택트레이스를 응답합니다 ({n.name})",c.lineno,"스택트레이스에 파일 경로와 내부 구현이 포함됩니다.")
+                elif re.search(r"str\(e\)|repr\(e\)|e\.args",rendered): _emit(ctx,"SEC-017","MEDIUM",f"오류 정보 노출 의심 ({n.name})",c.lineno,"예외 메시지에 내부 구현 정보가 포함될 수 있습니다.")
+
+
+RULES=( _rule_secret,_rule_sql,_rule_path,_rule_xss,_rule_upload,_rule_command,_rule_password,_rule_login,_rule_xff,_rule_errors )
+
+
 def _test_file(rel: str) -> bool:
     parts=Path(rel).parts
     name=Path(rel).name
@@ -186,5 +363,21 @@ def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any])
     root=root.resolve()
     for rel,tree,lines in _parse_project(root,proj):
         ctx=SimpleNamespace(rel=rel,tree=tree,lines=lines,add_finding=add_finding)
-        try: _rule_sql(ctx)
-        except Exception: continue
+        for rule in RULES:
+            try: rule(ctx)
+            except Exception: continue
+    try: _rule_auth(root,proj,add_finding)
+    except Exception: pass
+    try:
+        for dirpath,dirnames,filenames in os.walk(root):
+            dirnames[:]=[d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info") and not (Path(dirpath)/d).is_symlink() and codemap._inside_root(Path(dirpath)/d,root)]
+            depth=len(Path(dirpath).relative_to(root).parts)
+            for filename in filenames:
+                if filename!="alembic.ini" or depth>3: continue
+                path=Path(dirpath)/filename
+                if not codemap._inside_root(path,root) or path.stat().st_size>1_000_000: continue
+                for lineno,line in enumerate(path.read_text(encoding="utf-8",errors="replace").splitlines(),1):
+                    m=re.search(r"^\s*sqlalchemy\.url\s*=\s*[^\s:]+://[^:/\s]+:([^@\s]+)@",line,re.I)
+                    if m and not re.search(r"%\(|\$\{",m.group(1)):
+                        add_finding("SEC-001","CRITICAL","SECURITY","DB 접속 주소에 비밀번호 직접 포함","alembic.ini",lineno,line,"DB 접속 URI의 비밀번호가 설정 파일에 평문으로 포함되어 있습니다.","접속 주소를 환경변수에서 읽고 설정 파일에는 보간 키만 두세요.")
+    except Exception: pass
