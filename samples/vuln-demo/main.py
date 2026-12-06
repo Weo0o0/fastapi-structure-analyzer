@@ -5,7 +5,7 @@ from fastapi import FastAPI
 
 from app.database import Base, SessionLocal, engine
 from app.models import Document, Item, User
-from app.routers import auth, documents, errors, files, pages, sqli, system
+from app.routers import auth, documents, errors, files, pages, race, sqli, system
 from app.routers.auth import hash_password
 
 
@@ -40,3 +40,4 @@ app.include_router(system.router)
 app.include_router(documents.router)
 app.include_router(auth.router)
 app.include_router(errors.router)
+app.include_router(race.router)
