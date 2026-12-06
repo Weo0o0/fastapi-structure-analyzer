@@ -109,6 +109,14 @@ class VulnDemoAuditTests(unittest.TestCase):
         self.assertEqual((sec016["severity"], sec016["func"]), ("MEDIUM", "login"))
         self.assertEqual(self.mini["by_severity"], {"CRITICAL": 3, "HIGH": 4, "MEDIUM": 1, "LOW": 2})
         self.assertEqual(self.mini["by_category"], {"SECURITY": 7, "DESIGN": 2, "PERF_DB": 1})
+        sec002 = next(f for f in fs if f["id"] == "SEC-002")
+        self.assertNotIn("FAKE-weak-default-for-demo", sec002["snippet"])
+
+    def test_sec001_and_sec002_snippets_mask_fake_secret_values(self):
+        for findings in (self.vuln["findings"], self.mini["findings"]):
+            for finding in findings:
+                if finding["id"] in ("SEC-001", "SEC-002"):
+                    self.assertNotIn("FAKE-", finding["snippet"], (finding["id"], finding["file"], finding["line"]))
 
 
 @unittest.skipUnless(HAS_FASTAPI, SKIP_FASTAPI)  # FastAPI 미설치 환경의 기존 관례(T5)일 뿐, 엔진 상태와 무관

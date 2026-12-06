@@ -51,6 +51,11 @@ def _u(node: ast.AST | None) -> str:
     return codemap.safe_unparse(node)
 
 
+def _mask_secret_literals(snippet: str) -> str:
+    # shortcut: 모든 긴 문자열 리터럴을 가리며, 구분이 필요해지면 규칙별 마스킹으로 바꿉니다.
+    return re.sub(r"(['\"])(?:\\.|(?!\1).){4,}?\1", lambda m: m.group(1) + "[MASKED]" + m.group(1), snippet)
+
+
 LIST_TYPE_RE = re.compile(r"^(?:typing\.)?(?:list|List|Sequence|Iterable|set|Set|tuple|Tuple|Page)\[")
 
 
@@ -186,6 +191,9 @@ def run_audit(root: Path) -> dict[str, Any]:
             except (SyntaxError, OSError):
                 pass
         meta = RULE_META.get(rule_id, {"lesson": None, "verdict": "suspected"})
+        safe_snippet = codemap.mask_code_secrets(snippet.strip())[:120]
+        if rule_id in ("SEC-001", "SEC-002"):
+            safe_snippet = _mask_secret_literals(safe_snippet)
         findings.append({
             "id": rule_id,
             "severity": severity,  # CRITICAL | HIGH | MEDIUM | LOW
@@ -193,7 +201,7 @@ def run_audit(root: Path) -> dict[str, Any]:
             "title": title,
             "file": file_path,
             "line": line,
-            "snippet": codemap.mask_code_secrets(snippet.strip())[:120],
+            "snippet": safe_snippet,
             "risk": risk,
             "fix": fix,
             "what": what,

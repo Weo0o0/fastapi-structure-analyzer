@@ -652,6 +652,7 @@ class KisaRuleTests(unittest.TestCase):
                                                     ("SEC-001", "CRITICAL", "make")])
         self.assertEqual({f["file"] for f in res["findings"] if f["id"] == "SEC-001"},
                          {"app/auth_jwt.py", "app/settings.py", "alembic.ini"})
+        self.assertTrue(all("FAKE-" not in f["snippet"] for f in res["findings"] if f["id"] in ("SEC-001", "SEC-002")))
         self.assertEqual(self.got(self.audit(HARD_FP), "SEC-001"), [])
 
     def test_case17_sec016_login_rate_limit(self):
