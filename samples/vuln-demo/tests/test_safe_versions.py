@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy import text
 
-from app.models import User
+from app.models import Item, Loan, SafeLoan, User
 from app.routers import files, system
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"FAKE-png-body"
@@ -130,6 +130,50 @@ def test_divide_error_hides_internals(client):
     for leaked in ("division by zero", "Traceback", ".py"):
         assert leaked not in r.text
     assert r.json()["request_id"]
+
+
+def test_reserve_item_safe_stops_at_zero(client, db_session):
+    """순차 호출 기능 테스트(SQLite는 동시성을 증명하지 못함): 재고 1개일 때 첫 요청 200, 두 번째 409, 재고 0 유지."""
+    item = db_session.get(Item, 1)
+    item.stock = 1
+    db_session.commit()
+    first = client.post("/race/items/1/reserve-safe")
+    second = client.post("/race/items/1/reserve-safe")
+    assert first.status_code == 200 and first.json() == {"stock": 0}
+    assert second.status_code == 409
+    db_session.expire_all()
+    assert db_session.get(Item, 1).stock == 0
+
+
+def test_reserve_item_lock_safe_stops_at_zero(client, db_session):
+    """순차 호출 기능 테스트(SQLite는 FOR UPDATE를 무시하므로 동시성 증명이 아님): 재고 1개일 때 200→409, 재고 0 유지."""
+    item = db_session.get(Item, 1)
+    item.stock = 1
+    db_session.commit()
+    first = client.post("/race/items/1/reserve-lock-safe")
+    second = client.post("/race/items/1/reserve-lock-safe")
+    assert first.status_code == 200 and first.json() == {"stock": 0}
+    assert second.status_code == 409
+    db_session.expire_all()
+    assert db_session.get(Item, 1).stock == 0
+
+
+def test_loan_book_safe_blocks_duplicate_active_loan(client, db_session):
+    """순차 호출 기능 테스트(동시성 증명이 아님): 같은 책 두 번째 대출은 409이며 SafeLoan 행은 1개만 남음."""
+    first = client.post("/race/loans/book-safe", params={"item_id": 1, "user_id": 1})
+    second = client.post("/race/loans/book-safe", params={"item_id": 1, "user_id": 2})
+    assert first.status_code == 200
+    assert second.status_code == 409
+    assert db_session.query(SafeLoan).filter(SafeLoan.item_id == 1).count() == 1
+
+
+def test_loan_limit_safe_rejects_over_limit(client, db_session):
+    """순차 호출 기능 테스트(SQLite는 FOR UPDATE를 무시하므로 동시성 증명이 아님): 한도(2권) 초과 시 409."""
+    r1 = client.post("/race/loans/limit-safe", params={"user_id": 1, "item_id": 1})
+    r2 = client.post("/race/loans/limit-safe", params={"user_id": 1, "item_id": 2})
+    r3 = client.post("/race/loans/limit-safe", params={"user_id": 1, "item_id": 3})
+    assert [r1.status_code, r2.status_code, r3.status_code] == [200, 200, 409]
+    assert db_session.query(Loan).filter(Loan.user_id == 1).count() == 2
 
 
 def test_no_test_calls_a_vulnerable_route():

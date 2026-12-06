@@ -117,6 +117,7 @@ class DocsTests(unittest.TestCase):
             ("get", "/api/live_errors"), ("post", "/api/live_errors"), ("post", "/api/live_errors/clear"),
             ("get", "/api/test_map"), ("get", "/api/env_flow"), ("get", "/api/log_config"),
             ("get", "/api/live_errors/logs"), ("post", "/api/live_errors/logs"),
+            ("get", "/api/diagnosis_report"),
         }
         got = {(m, p) for p, ops in spec["paths"].items() for m in ops}
         self.assertEqual(got, expected)  # 화면 경로(/, /static, /favicon)는 문서에서 숨김
@@ -223,9 +224,34 @@ class SameResponsesAsLegacyTests(unittest.TestCase):
                      f"/api/trace_detail?id={ep}", f"/api/sandbox/spec?id={ep}", "/api/audit", "/api/alembic",
                      "/api/auth_matrix", "/api/contracts", "/api/db_overview", "/api/outbound", "/api/live_errors",
                      "/api/test_map", "/api/env_flow", "/api/log_config", "/api/live_errors/logs?levels=ERROR&after=0",
-                     "/api/textfile?path=docker-compose.yml"]
+                     "/api/textfile?path=docker-compose.yml", "/api/diagnosis_report",
+                     "/api/diagnosis_report?scope=all"]
             for p in paths:
                 self.assertEqual(get(legacy.server_address[1], p), get(fast.server_address[1], p), p)
+        finally:
+            legacy.shutdown()
+            legacy.server_close()
+            fast.shutdown()
+
+    def test_text_parity(self):
+        from studio_servers import build_fastapi_server
+        legacy = run_studio.build_legacy_server(SAMPLE, 0)
+        threading.Thread(target=legacy.serve_forever, daemon=True).start()
+        fast = build_fastapi_server(SAMPLE, 0)
+        try:
+            def get_raw(port, p):
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}{p}", timeout=15) as r:
+                        return r.status, r.headers.get("Content-Type"), r.read()
+                except urllib.error.HTTPError as e:
+                    return e.code, e.headers.get("Content-Type"), e.read()
+            for p, ct in (("/api/diagnosis_report?format=csv", "text/csv; charset=utf-8"),
+                          ("/api/diagnosis_report?format=md", "text/markdown; charset=utf-8")):
+                res_l = get_raw(legacy.server_address[1], p)
+                res_f = get_raw(fast.server_address[1], p)
+                self.assertEqual((res_l[0], res_f[0]), (200, 200), p)
+                self.assertEqual((res_l[1], res_f[1]), (ct, ct), p)
+                self.assertEqual(res_l[2], res_f[2], p)
         finally:
             legacy.shutdown()
             legacy.server_close()
