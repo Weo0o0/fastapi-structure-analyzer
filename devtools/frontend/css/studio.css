@@ -61,6 +61,10 @@
   }
   .stab.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
   .studio-body { flex: 1; overflow-y: auto; padding: 15px 17px 28px; }
+  .contract-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap; }
+  @media (max-width: 700px) {
+    .contract-toolbar { width: 100%; justify-content: flex-start; }
+  }
 
 /* day5:start */
   .score-hero {

@@ -13,9 +13,42 @@
 
 <header>
   <div class="brand">
-    <!-- @tier xray --><button class="btn btn-ghost" id="btnTreeToggle" onclick="toggleTreeSidebar()" title="프로젝트 파일 트리 열기/닫기 (Cmd+B)">트리</button><!-- @end -->
+    <!-- @tier xray --><button class="btn btn-ghost" id="btnTreeToggle" onclick="toggleTreeSidebar()" title="프로젝트 파일 트리 열기/닫기 (Cmd+B)">📂트리</button><!-- @end -->
     <span class="brand-title" id="projTitle">FastAPI 구조 분석기</span>
-    <span class="live-badge"><span class="pulse-dot"></span>실시간</span>
+    <span class="live-badge" id="liveBadge" tabindex="0" data-live-state="connecting" aria-describedby="liveStatusWidget">
+      <span class="pulse-dot" aria-hidden="true"></span>
+      <span class="live-badge-text">실시간</span>
+      <span class="live-status-widget" id="liveStatusWidget" role="tooltip">
+        <span class="live-widget-head">
+          <span class="live-widget-title">실시간 감시 상태</span>
+          <span class="live-widget-current" id="liveWidgetCurrent" data-state="connecting">확인 중</span>
+        </span>
+        <span class="live-widget-list">
+          <span class="live-widget-row" data-state="connected">
+            <span class="live-widget-dot dot-connected" aria-hidden="true"></span>
+            <span class="live-widget-body">
+              <span class="live-widget-name">초록색 · 실시간 감시</span>
+              <span class="live-widget-desc">서버와 정상 연결되어 파일 변경을 감시 중</span>
+            </span>
+          </span>
+          <span class="live-widget-row" data-state="error">
+            <span class="live-widget-dot dot-error" aria-hidden="true"></span>
+            <span class="live-widget-body">
+              <span class="live-widget-name">주황색 · 연결 오류</span>
+              <span class="live-widget-desc">서버 응답 오류 또는 일시적 지연으로 재시도 중</span>
+            </span>
+          </span>
+          <span class="live-widget-row" data-state="disconnected">
+            <span class="live-widget-dot dot-disconnected" aria-hidden="true"></span>
+            <span class="live-widget-body">
+              <span class="live-widget-name">빨간색 · 연결 끊김</span>
+              <span class="live-widget-desc">서버 응답이 없거나 네트워크 연결이 끊어짐</span>
+            </span>
+          </span>
+        </span>
+        <span class="live-widget-meta" id="liveWidgetMeta">상태 확인 중...</span>
+      </span>
+    </span>
   </div>
 
   <div class="toolbar">
@@ -163,15 +196,15 @@
 
 <!-- [NEW] 내 프로젝트 실제 코드로 배우는 파이썬·백엔드 원리 도감 모달 -->
 <div class="modal-bg" id="glossaryBg" onclick="if(event.target===this) closeGlossary()">
-  <div class="modal">
+  <div class="modal gloss-modal">
     <div class="modal-head">
       <div>
-        <strong style="font-size:15px;color:#fff;">내 프로젝트 코드로 배우는 파이썬 · 백엔드 6대 원리 도감</strong>
-        <div style="font-size:12px;color:var(--muted);margin-top:2px;">파이썬 문법을 몰라도 괜찮습니다. 현재 프로젝트에서 실제로 쓰인 코드 줄을 예시로 바로 연결해 보여줍니다.</div>
+        <strong style="font-size:15px;color:var(--text);">원리 도감 · API 요청으로 배우는 FastAPI 6대 원리</strong>
+        <div style="font-size:12px;color:var(--muted);margin-top:2px;">요청이 들어와 응답이 나갈 때까지, 내 프로젝트에 실제로 쓰인 핵심 원리를 흐름 순서로 살펴봅니다.</div>
       </div>
-      <button class="btn" onclick="closeGlossary()">닫기 (ESC)</button>
+      <button class="btn btn-ghost" onclick="closeGlossary()">닫기 (ESC)</button>
     </div>
-    <div class="modal-body" id="glossaryBody">불러오는 중...</div>
+    <div class="modal-body gloss-modal-body" id="glossaryBody">불러오는 중...</div>
   </div>
 </div>
 

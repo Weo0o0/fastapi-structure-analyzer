@@ -336,5 +336,162 @@ class Day5UiStringTests(unittest.TestCase):
             self.assertIn(url, self.js)
 
 
+class LiveBadgeWidgetTests(unittest.TestCase):
+    def test_live_badge_and_hover_widget_in_all_tiers(self):
+        for tier in ("map", "xray", "studio"):
+            html = fl.render_page(tier)
+            self.assertIn('id="liveBadge"', html, tier)
+            self.assertIn('id="liveStatusWidget"', html, tier)
+            for token in (
+                'data-state="connected"',
+                'data-state="error"',
+                'data-state="disconnected"',
+                "초록색 · 실시간 감시",
+                "주황색 · 연결 오류",
+                "빨간색 · 연결 끊김",
+            ):
+                self.assertIn(token, html, (tier, token))
+
+    def test_live_badge_css_colors_and_hover_rules(self):
+        css, _ = fl.read_static("/static/css/map.css")
+        text = css.decode("utf-8")
+        for token in (
+            "--live-connected:",
+            "--live-error:",
+            "--live-disconnected:",
+            '.live-badge[data-live-state="connected"]',
+            '.live-badge[data-live-state="error"]',
+            '.live-badge[data-live-state="disconnected"]',
+            ".live-status-widget",
+            ".live-badge:hover .live-status-widget",
+        ):
+            self.assertIn(token, text, token)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_live_status_transitions_in_poll_changes(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const slice = source.slice(
+  source.indexOf('const LIVE_STATUS_META ='),
+  source.indexOf('function populateApiSelect()')
+);
+
+function makeRow(state) {
+  const classes = new Set();
+  return {
+    dataset: { state },
+    classList: {
+      toggle(cls, on) { if (on) classes.add(cls); else classes.delete(cls); },
+      contains(cls) { return classes.has(cls); },
+    },
+  };
+}
+
+const rows = [makeRow('connected'), makeRow('error'), makeRow('disconnected')];
+const cur = { textContent: '', dataset: {} };
+const meta = { textContent: '' };
+const attrs = {};
+const badge = {
+  id: 'liveBadge',
+  dataset: {},
+  hasAttribute(k) { return k in attrs; },
+  setAttribute(k, v) { attrs[k] = v; },
+  querySelector(sel) {
+    if (sel === '.live-status-widget') return {};
+    if (sel === '#liveWidgetCurrent') return cur;
+    if (sel === '#liveWidgetMeta') return meta;
+    return null;
+  },
+  querySelectorAll(sel) { return sel === '.live-widget-row' ? rows : []; },
+};
+
+const responses = [
+  async () => ({ ok: true, status: 200, json: async () => ({ fingerprint: 'fp1' }) }),
+  async () => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }),
+  async () => { throw new TypeError('Failed to fetch'); },
+  async () => { throw new TypeError('Failed to fetch'); },
+  async () => ({ ok: true, status: 200, json: async () => ({ fingerprint: 'fp1' }) }),
+];
+
+const context = {
+  LAST_FP: '',
+  DATA: { files: [] },
+  navigator: { onLine: true },
+  document: {
+    hidden: false,
+    getElementById(id) { return id === 'liveBadge' ? badge : null; },
+    querySelector(sel) { return sel === '.live-badge' ? badge : null; },
+    addEventListener() {},
+  },
+  window: { addEventListener() {} },
+  fetch: async () => responses.shift()(),
+  setTimeout,
+  clearTimeout,
+  AbortController,
+  showToast() {},
+};
+
+vm.runInNewContext(slice, context);
+
+(async () => {
+  await context.pollChanges();
+  if (badge.dataset.liveState !== 'connected' || !rows[0].classList.contains('is-active')) process.exit(11);
+
+  await context.pollChanges();
+  if (badge.dataset.liveState !== 'error' || !rows[1].classList.contains('is-active')) process.exit(12);
+
+  await context.pollChanges();
+  if (badge.dataset.liveState !== 'error') process.exit(13);
+
+  await context.pollChanges();
+  if (badge.dataset.liveState !== 'disconnected' || !rows[2].classList.contains('is-active')) process.exit(14);
+
+  await context.pollChanges();
+  if (badge.dataset.liveState !== 'connected' || !rows[0].classList.contains('is-active')) process.exit(15);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/map.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
+class GlossaryPipelineUiTests(unittest.TestCase):
+    def test_glossary_backend_includes_matched_files(self):
+        chapters = codemap.build_project_glossary(SAMPLE)
+        self.assertEqual(len(chapters), 6)
+        ids = {c["id"] for c in chapters}
+        self.assertEqual(ids, {"decorator", "type_hint", "depends_yield", "def_async", "class_inherit", "import_pkg"})
+        for ch in chapters:
+            self.assertIn("matched_files", ch)
+            self.assertIsInstance(ch["matched_files"], list)
+            for ex in ch["examples"]:
+                self.assertIn(ex["file"], ch["matched_files"])
+
+    def test_glossary_modal_pipeline_markup_css_and_js(self):
+        for tier in ("map", "xray", "studio"):
+            html = fl.render_page(tier)
+            self.assertIn('class="modal gloss-modal"', html, tier)
+            self.assertIn('class="modal-body gloss-modal-body"', html, tier)
+
+        css = fl.read_static("/static/css/map.css")[0].decode("utf-8")
+        for tok in (".gloss-shell", ".gloss-nav", ".gloss-step-btn", ".gloss-visual-box", ".gv-lifecycle", ".gloss-filter-tag"):
+            self.assertIn(tok, css, tok)
+
+        js = fl.read_static("/static/js/map.js")[0].decode("utf-8")
+        for tok in (
+            "const GLOSSARY_PIPELINE =",
+            "function formatGlossaryText(",
+            "function buildGlossaryVisual(",
+            "function highlightGlossaryOnMap(",
+            "function clearGlossaryHighlight(",
+            'data-gloss-jump=',
+            'data-gloss-map=',
+        ):
+            self.assertIn(tok, js, tok)
+        # No unsafe inline onclick with esc() inside glossary render
+        gloss_js = js.split("const GLOSSARY_PIPELINE =", 1)[1].split("function closeGlossary()", 1)[0]
+        self.assertNotRegex(gloss_js, r"onclick\s*=\s*['\"][^'\"]*esc\(")
+
+
 if __name__ == "__main__":
     unittest.main()

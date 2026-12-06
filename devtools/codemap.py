@@ -1104,16 +1104,17 @@ def build_project_glossary(root: Path) -> list[dict[str, Any]]:
     result = []
     for ch in GLOSSARY_CHAPTERS:
         examples = []
+        matched_files: list[str] = []
         used_files: set[str] = set()
         for rel, lines in file_contents:
-            if len(examples) >= 3:
-                break
             if rel in used_files:
                 continue
             for idx, raw in enumerate(lines, start=1):
                 s = raw.strip()
                 if s and not s.startswith("#") and ch["pattern"].search(s):
-                    examples.append({"file": rel, "line": idx, "code": s[:110]})
+                    matched_files.append(rel)
+                    if len(examples) < 5:
+                        examples.append({"file": rel, "line": idx, "code": s[:110]})
                     used_files.add(rel)
                     break
         result.append({
@@ -1126,6 +1127,7 @@ def build_project_glossary(root: Path) -> list[dict[str, Any]]:
             "why": ch["why"],
             "points": ch["points"],
             "examples": examples,
+            "matched_files": matched_files,
         })
     return result
 
