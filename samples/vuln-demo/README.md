@@ -68,5 +68,15 @@ uvicorn main:app --host 127.0.0.1
 | | `divide_safe` (`logger.exception` + 일반 메시지 + request_id) | 안전 | 없음 |
 | `main.py` | `FastAPI(..., debug=True)` | 취약 | SEC-017 HIGH |
 | `models.py` | `User.password` 컬럼 | 취약(권고) | SEC-015 LOW |
+| `routers/race.py` | `reserve_item_vulnerable` (라우터 `if` + `inventory.change_stock` 호출) | 취약 | TOC-001 HIGH (`inventory.change_stock` 별도 진단 없음) |
+| | `adjust_stock_vulnerable` (`item.stock += delta`) | 취약 | TOC-001 MEDIUM |
+| | `loan_book_vulnerable` (`Loan`, 존재 확인→추가) | 취약 | TOC-002 HIGH |
+| | `loan_limit_vulnerable` (개수 확인→추가) | 취약 | TOC-002 MEDIUM |
+| | `reserve_item_safe` (조건부 `UPDATE … Item.stock >= 1` + `rowcount`) | 안전 | 없음 |
+| | `reserve_item_lock_safe` (`with_for_update()`) | 안전 | 없음 |
+| | `loan_book_safe` (`SafeLoan` 부분 유니크 + `IntegrityError` → 409) | 안전 | 없음 |
+| | `loan_limit_safe` (사용자 행 `with_for_update()` 후 개수 확인) | 안전 | 없음 |
 
-표에 없는 `SEC-` 진단이 `*_safe` 함수에 나오면 안 됩니다(DES/DB 진단은 샘플 특성상 일부 나올 수 있습니다).
+- 주의: **SQLite는 동시성을 증명하지 못합니다**(`FOR UPDATE`를 무시하므로 동시성 시험은 PostgreSQL에서 해야 정확합니다). `tests/test_safe_versions.py`의 `race` 테스트는 순차 호출 기능 확인용입니다.
+
+표에 없는 `SEC-`·`TOC-` 진단이 `*_safe` 함수에 나오면 안 됩니다(DES/DB 진단은 샘플 특성상 일부 나올 수 있습니다).

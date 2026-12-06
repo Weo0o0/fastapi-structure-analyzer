@@ -106,6 +106,15 @@
   .sec-box { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 11px 12px; margin-bottom: 11px; }
 /* day5:end */
 
+/* day6:start */
+  .report-table { min-width: 980px; }
+  .report-table th, .report-table td { vertical-align: top; white-space: normal; word-break: break-word; }
+  .report-table td { color: var(--text); }
+  .report-table td.risk-high { color: var(--red); }
+  .report-table td.risk-mid { color: var(--gold); }
+  .report-table td.risk-low { color: var(--muted); }
+/* day6:end */
+
   /* 샌드박스 & DB Diff */
   .sb-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
   @media (max-width: 820px) { .sb-grid { grid-template-columns: 1fr; } }

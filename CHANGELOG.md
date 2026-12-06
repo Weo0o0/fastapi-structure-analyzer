@@ -1,3 +1,26 @@
+## 2026-12-06 — 6일차: TOCTOU 진단·결과표·문서 갱신
+
+- 추가: TOC-001/002 경쟁 조건 의심 규칙, 취약·안전 예제, `/api/diagnosis_report` JSON·CSV·Markdown 출력, 진단 결과표 화면.
+- 문서: README 한국어·영어, 구조·기능·학습 문서, 4~6일차 기능 목록과 변경 기록을 갱신했습니다.
+- 테스트: 5일차 247개에서 57개를 추가해 304개가 통과합니다 (`python -m unittest discover -s tests`).
+- 기존 API 응답 키에 변경이 없으며 기존 응답에 키만 추가합니다. 결과표의 잘못된 쿼리값은 FastAPI 422, 레거시 400으로 응답합니다.
+- 새 주요 파일: `devtools/audit_rules_race.py`, `devtools/diagnosis_report.py`, `tests/test_audit_race_rules.py`, `tests/test_diagnosis_report.py`, `tests/test_docs_consistency.py`, `samples/vuln-demo/app/routers/race.py`.
+
+## 2026-12-06 — 5일차: KISA형 보안 진단과 취약 샘플
+
+- 추가: KISA형 보안 규칙, 의심/확인됨 판정과 강의 매핑, `samples/vuln-demo` 학습 예제.
+- 테스트: 4일차 208개에서 39개를 추가해 247개가 통과했습니다 (`python -m unittest discover -s tests`, 5일차 작업 트리).
+- 기존 API 응답 키에 변경이 없으며 기존 응답에 키만 추가합니다.
+- 새 주요 파일: `devtools/audit_rules_kisa.py`, `tests/test_audit_kisa_rules.py`, `tests/test_vuln_demo_audit.py`, `samples/vuln-demo/`.
+
+## 2026-12-05 — 4일차: 테스트·환경변수·로그 흐름
+
+- 추가: 테스트 지도, 환경변수 흐름, 로그 수준별 보기와 로깅 설정 분석, `samples/mini-library` 테스트·Docker·Compose·CI·로깅 예제.
+- 테스트: 기준 134개에서 74개를 추가해 208개가 통과했습니다 (`python -m unittest discover -s tests`, 4일차 머지 작업 트리).
+- 기존 API 응답 키에 변경이 없으며 기존 응답에 키만 추가합니다.
+- 새 API: `/api/test_map`, `/api/env_flow`, `/api/log_config`, `/api/live_errors/logs`(GET·POST, 5 operations); 새 주요 파일: `devtools/testmap_engine.py`, `devtools/envflow_engine.py`, `devtools/loglevel_engine.py`와 해당 테스트 파일.
+- API 입력 오류는 FastAPI에서 422, 레거시에서 400으로 처리될 수 있습니다.
+
 # 변경 기록 (CHANGELOG)
 
 ## 2026-12-05 — 이름 통일, 샘플 ISBN 수정, 화면 정리 반영

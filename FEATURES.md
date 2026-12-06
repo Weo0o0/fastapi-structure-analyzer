@@ -57,7 +57,7 @@
 | 24 | 🖥️ 통합 서버 | 127.0.0.1 전용 FastAPI+uvicorn 서버(기본) 또는 표준 라이브러리 http.server(`--legacy`). 경로 탈출 차단, Host+포트 확인(403), POST는 JSON만(415), 잘못된 값 422(한국어 `error`), `/static/` 안전 제공, `/docs`(Swagger UI) | `studio_api.create_app`, `studio_api.security.LocalOnlyGuard`, 라우터 `studio_api/routers/{pages,project,xray,glossary,analysis,trace,sandbox,live_errors}.py`, `studio_legacy.build_studio_server`, `local_guard.host_header_ok`, `frontend_loader.read_static` | 🆕 v3 |
 | 25 | 🧾 터미널 요약 / 단독 실행 | `codemap.py --cli` 텍스트 요약, `codemap.py`(지도 단계)·`codemap_xray.py`(+트리·해부실 단계) 단독 서버 | `codemap.print_cli_summary`, `build_server`/`run_server`, `codemap_xray.build_enhanced_server` | ✅🆕 단독 서버도 Host+포트 검사, 같은 index.html의 단계별 화면 사용 |
 
-총 **25개** 기능(화면 21개 + 공통 4개).
+기존 기능 목록은 유지하고, 4~6일차에 추가된 항목은 아래에 덧붙였습니다.
 
 ## 6. 엔드포인트 → 라우터 파일 (v3)
 
@@ -72,3 +72,18 @@
 | `GET /api/sandbox/spec`, `POST /api/sandbox/run` | `routers/sandbox.py` |
 | `GET·POST /api/live_errors`, `POST /api/live_errors/clear` | `routers/live_errors.py` |
 | `GET /docs`, `GET /openapi.json` | FastAPI 기본 제공 (🆕) |
+
+## 7. 4~6일차 추가 기능
+
+| 기능 | 위치 / API | 강의 | 상태 |
+|---|---|---|---|
+| 테스트 지도 | `testmap_engine.py` · `GET /api/test_map` | P23–P24 | ✅ 테스트와 API 호출 연결을 정적으로 추정 |
+| 환경변수 흐름 | `envflow_engine.py` · `GET /api/env_flow` | P25–P27 | ✅ `.env`, Dockerfile, Compose, workflow, 코드 흐름 분석 |
+| 로그 수준별·로깅 설정 | `loglevel_engine.py` · `GET /api/live_errors/logs`, `GET /api/log_config` | P28 | ✅ 로그 이벤트와 정적 설정 분석 |
+| KISA형 보안 규칙 | `audit_rules_kisa.py` · `GET /api/audit` | P29–P35 | ✅ 규칙 결과는 의심 또는 확인됨으로 제공 |
+| TOCTOU 경쟁 조건 규칙 | `audit_rules_race.py` · `GET /api/audit` | P36 | ✅ 조건부 갱신 등 안전 패턴은 제외 |
+| 진단·조치 결과표 | `diagnosis_report.py` · `GET /api/diagnosis_report` | P37–P39 | ✅ JSON·CSV·Markdown 생성 및 내보내기 |
+| 취약점 학습 샘플 | `samples/vuln-demo/` · 별도 API 없음 | P29–P36 | ⚠️ 의도적으로 취약하며 로컬 학습 전용 |
+| 문서 정합성 검사 | `tests/test_docs_consistency.py` | — | ✅ OpenAPI·규칙 ID·링크·Mermaid 검사 |
+
+이 표의 규칙 수는 `audit_engine.RULE_META`에서 확인하며, ENV·LOG·TST 점검은 진단 점수와 별개입니다.
