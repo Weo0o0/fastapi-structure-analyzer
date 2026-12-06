@@ -866,5 +866,85 @@ if (t2Focused !== 1 || t2Clicked !== 1) process.exit(24);
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 
+class UiPolishAuditTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.css = (REPO / "devtools/frontend/css/studio.css").read_text(encoding="utf-8")
+        cls.js = (REPO / "devtools/frontend/js/studio.js").read_text(encoding="utf-8")
+        cls.audit = cls.js.split("function renderAudit()", 1)[1].split("const RULE_CAT_GROUPS", 1)[0]
+        cls.rules = cls.js.split("const RULE_CAT_GROUPS", 1)[1].split("function setAuditReportScope", 1)[0]
+        cls.report = cls.js.split("function renderAuditReport(", 1)[1].split("async function copyAuditReportMd", 1)[0]
+        cls.top = cls.js.split('document.addEventListener("keydown", (e) => {', 1)[1].split("function closeStudioModal", 1)[0]
+
+    def test_report_table_keep_all_and_nowrap_columns(self):
+        day6 = self.css.split("/* day6:start */", 1)[1].split("/* day6:end */", 1)[0]
+        self.assertIn("keep-all", day6)
+        self.assertNotIn("word-break: break-word", day6)
+        self.assertIn("nowrap-col", day6)
+        self.assertIn("report-table-wrap", self.css)
+        self.assertNotIn("min-width: 980px", self.css)
+
+    def test_report_cells_clip_and_empty_state(self):
+        self.assertIn('class="cell-clip"', self.report)
+        self.assertIn('data-clip', self.report)
+        for col in ("진단 근거", "조치 내용", "확인 방법(테스트)"):
+            self.assertIn(col, self.report)
+        self.assertIn('split(", ")', self.report)
+        self.assertIn('class="empty-state"', self.report)
+        self.assertNotIn('class="score-hero"', self.report)
+        self.assertIn('class="sec-head"', self.report)
+        self.assertIn('class="btn btn-ghost"', self.report)
+
+    def test_rules_use_sec_head_search_and_muted_empty(self):
+        self.assertIn('class="sec-head"', self.rules)
+        self.assertNotIn('class="score-hero"', self.rules)
+        self.assertIn('id="rulesSearch"', self.rules)
+        self.assertIn('class="field-input"', self.rules)
+        self.assertIn('class="rule-count is-empty">없음', self.rules)
+        self.assertNotIn('mini-chip rule-count" style="color:var(--muted);">없음', self.rules)
+
+    def test_rule_row_keyboard_toggle_markers(self):
+        self.assertIn('data-rule-toggle="${esc(id)}"', self.rules)
+        self.assertIn('tabindex="0"', self.rules)
+        self.assertIn('role="button"', self.rules)
+        self.assertIn('aria-expanded="${open}"', self.rules)
+        self.assertIn('closest("[data-rule-toggle]")', self.top)
+        self.assertIn('e.key === "Enter" || e.key === " "', self.top)
+        self.assertIn("preventDefault()", self.top)
+        self.assertIn("toggleRule(ruleHead.dataset.ruleToggle)", self.top)
+        self.assertIn('document.querySelectorAll("#rulesList [data-rule-toggle]")', self.js)
+        self.assertIn(".focus()", self.js)
+
+    def test_finding_what_open_why_how_folded(self):
+        card = self.audit.split("filtered.map(it =>", 1)[1]
+        what_i = card.index("무엇인가요?")
+        details_i = card.index('<details class="disclose">')
+        self.assertLess(what_i, details_i)
+        folded = card[details_i:]
+        self.assertIn("이유와 고치는 법 보기", folded)
+        self.assertIn("왜 위험한가요?", folded)
+        self.assertIn("어떻게 고치나요?", folded)
+
+    def test_caveat_outside_disclose(self):
+        card = self.audit.split("filtered.map(it =>", 1)[1]
+        self.assertGreater(card.index('class="caveat"'), card.index("</details>"))
+        self.assertIn("이 경우엔 괜찮을 수도 있어요:", card)
+
+    def test_finding_head_korean_severity(self):
+        self.assertIn('SEV_KO = { CRITICAL: "치명", HIGH: "높음", MEDIUM: "중간", LOW: "낮음" }', self.rules)
+        self.assertIn("SEV_KO[it.severity]", self.audit)
+        self.assertNotIn('>${esc(it.severity)}</span>', self.audit)
+        self.assertIn('치명 <b class="sev-text', self.audit)
+        self.assertIn('class="audit-filters"', self.audit)
+
+    def test_studio_css_no_sec_box_and_ui_polish_no_hex(self):
+        self.assertIsNone(re.search(r"\.sec-box\s*\{", self.css))
+        ui = "\n".join(
+            re.findall(r"/\* ui-polish:start \*/(.*?)/\* ui-polish:end \*/", self.css, re.S)
+        )
+        self.assertTrue(ui.strip())
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", ui))
+
+
 if __name__ == "__main__":
     unittest.main()
