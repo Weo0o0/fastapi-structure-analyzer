@@ -493,5 +493,57 @@ class GlossaryPipelineUiTests(unittest.TestCase):
         self.assertNotRegex(gloss_js, r"onclick\s*=\s*['\"][^'\"]*esc\(")
 
 
+class Day6UiStringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (REPO / "devtools/frontend/index.html").read_text(encoding="utf-8")
+        cls.css = (REPO / "devtools/frontend/css/studio.css").read_text(encoding="utf-8")
+        cls.js = (REPO / "devtools/frontend/js/studio.js").read_text(encoding="utf-8")
+        cls.report = cls.js.split("function renderAuditReport(", 1)[1].split("async function copyAuditReportMd(", 1)[0]
+        cls.copy_md = cls.js.split("async function copyAuditReportMd()", 1)[1].split("/* ================== 내장 API 샌드박스", 1)[0]
+        cls.day6_css = "\n".join(re.findall(r"/\* day6:start \*/(.*?)/\* day6:end \*/", cls.css, re.S))
+
+    def test_case20_audit_modal_has_report_tabs_and_scoped_selector(self):
+        self.assertIn('data-atab="findings"', self.html)
+        self.assertIn('data-atab="report"', self.html)
+        self.assertIn("진단 결과", self.html)
+        self.assertIn("진단·조치 결과표", self.html)
+        body = self.js.split("function loadAuditTab(", 1)[1].split("async function loadAudit(", 1)[0]
+        self.assertIn('querySelectorAll("#auditBg .stab[data-atab]")', body)
+        self.assertNotIn('querySelectorAll(".stab")', body)
+
+    def test_case20_report_toolbar_and_safe_rendering(self):
+        self.assertIn('data-report-scope="security"', self.report)
+        self.assertIn('data-report-scope="all"', self.report)
+        self.assertIn('data-report-copy="1"', self.report)
+        self.assertIn("/api/diagnosis_report?format=csv&scope=", self.report)
+        self.assertIn("/api/diagnosis_report?format=md&scope=", self.report)
+        self.assertIn("download", self.report)
+        self.assertIn("표에 넣을 진단이 없습니다.", self.report)
+        self.assertIn("esc(", self.report)
+        for mapping in ('"높음": "risk-high"', '"중간": "risk-mid"', '"낮음": "risk-low"'):
+            self.assertIn(mapping, self.report)
+        self.assertIn('c === "위험도"', self.report)
+        self.assertIn("${esc(value)}", self.report)
+        for rule in (".risk-high { color: var(--red); }", ".risk-mid { color: var(--gold); }", ".risk-low { color: var(--muted); }"):
+            self.assertIn(rule, self.day6_css)
+        self.assertIn("copyStudioText(", self.copy_md)
+        self.assertIn('Markdown 표를 복사했습니다.', self.copy_md)
+        self.assertNotRegex(self.report, r"onclick\s*=\s*['\"][^'\"]*esc\(")
+
+    def test_case20_audit_tab_delegation_uses_data_attrs(self):
+        top = self.js.split("document.addEventListener(\"click\", (e) => {", 1)[1].split("function closeStudioModal", 1)[0]
+        self.assertIn('closest("#auditBg .stab[data-atab]")', top)
+        self.assertIn("loadAuditTab(aTab.dataset.atab)", top)
+        self.assertIn('closest("[data-report-scope]")', top)
+        self.assertIn('closest("[data-report-copy]")', top)
+
+    def test_u1_day6_css_has_no_hex_literals(self):
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", self.day6_css))
+
+    def test_u2_day6_report_render_has_no_emoji(self):
+        self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", self.report + self.copy_md))
+
+
 if __name__ == "__main__":
     unittest.main()
