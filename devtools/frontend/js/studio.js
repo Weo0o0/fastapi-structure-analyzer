@@ -641,6 +641,8 @@ function renderAudit() {
       const func = it.func ? ` · ${esc(it.func)}` : "";
       const line = Number(it.line) || 1;
       const verdict = it.verdict === "suspected" ? `<span class="mini-chip">의심</span>` : "";
+      const [fixText, ...fixCodeParts] = String(it.fix || "").split("\n");
+      const fixCode = fixCodeParts.join("\n");
       return `
       <div class="finding-card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
@@ -656,7 +658,7 @@ function renderAudit() {
         <pre class="mini-pre mono" style="margin-bottom:7px;">${esc(it.snippet || "")}</pre>
         ${it.what ? `<div class="finding-desc"><b>무엇인가요?</b> ${esc(it.what)}</div>` : ""}
         <div class="finding-desc"><b>왜 위험한가요?</b> ${esc(it.risk || "")}</div>
-        <div class="finding-desc"><b>어떻게 고치나요?</b> ${esc(it.fix || "")}</div>
+        <div class="finding-desc"><b>어떻게 고치나요?</b> ${esc(fixText)}${fixCode ? `<pre class="mini-pre mono">${esc(fixCode)}</pre>` : ""}</div>
       </div>`;
     }).join("") : `<div class="sec-box" style="text-align:center;padding:24px;color:var(--muted);">선택한 조건에 해당하는 진단이 없습니다.</div>`}
   `;
