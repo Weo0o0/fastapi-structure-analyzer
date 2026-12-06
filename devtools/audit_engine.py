@@ -39,6 +39,8 @@ RULE_META = {
     "SEC-016": {"lesson": "P34", "verdict": "suspected"},
     "SEC-017": {"lesson": "P35", "verdict": "suspected"},
     "SEC-019": {"lesson": "P34", "verdict": "suspected"},
+    "TOC-001": {"lesson": "P36", "verdict": "suspected"},
+    "TOC-002": {"lesson": "P36", "verdict": "suspected"},
 }
 
 SECRET_VAR_RE = re.compile(r"(?:password|passwd|pwd|secret|api_?key|jwt_?secret|private_?key|access_?key|client_?secret)", re.I)
@@ -494,6 +496,13 @@ def run_audit(root: Path) -> dict[str, Any]:
         run_rules(root, proj, add_finding)
     except Exception:
         del findings[before_kisa:]
+        seen = {(f["id"], f["file"], f["line"]) for f in findings}
+    before_race = len(findings)
+    try:
+        from audit_rules_race import run_rules as run_race_rules
+        run_race_rules(root, proj, add_finding)
+    except Exception:
+        del findings[before_race:]
         seen = {(f["id"], f["file"], f["line"]) for f in findings}
     findings.sort(key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), x["file"], x["line"]))
 
