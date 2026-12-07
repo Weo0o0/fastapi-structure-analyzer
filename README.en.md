@@ -52,7 +52,7 @@ The number on a map file card or API row is how many diagnosis findings it has, 
 
 | Modal and tabs | Available items |
 |---|---|
-| API Deep Dive | Auth & Authorization · Middleware & API Contract · Live DB & SQL · Outbound, Upload & Tests · Test Map · Environment Flow |
+| API Deep Dive | Auth & Authorization · Middleware & API Contract · Live DB & SQL · Outbound, Upload & Tests · Test Map · Environment Flow · Detection Gaps (Korean label: 탐지 사각지대) |
 | Errors | Errors · Log Levels · Logging Config |
 | Audit | Findings · Rule Catalog · Diagnosis and Remediation Report |
 
@@ -63,6 +63,7 @@ The number on a map file card or API row is how many diagnosis findings it has, 
 | Project map, ERD, call tracing | Function Lab | P23–P28 | Shows file, API, and model relationships. |
 | Test map | API Deep Dive | P23–P24 | Estimates which tests call each API and surfaces gaps. |
 | Environment flow | API Deep Dive | P25–P27 | Connects `.env`, Docker, Compose, CI, and code variables. |
+| Detection gaps | API Deep Dive | P29–P39 | Checks per API whether logging, auth-failure handling, exception handling, and rate limiting are visible in the code. |
 | Log levels and logging config | Errors modal | P28 | Inspects log events and static logging configuration. |
 | KISA-style security audit | Audit | P29–P35 | Marks code patterns for review. |
 | TOCTOU audit | Audit | P36 | Marks check-then-change or check-then-add race candidates. |
