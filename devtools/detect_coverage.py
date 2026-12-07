@@ -132,10 +132,12 @@ def _log_calls(file: str, node: ast.AST, names: set[str]) -> list[dict[str, Any]
                 or (isinstance(receiver, ast.Call) and _u(receiver.func).split(".")[-1] in ("getLogger", "get_logger"))
             )
             if recognized:
+                # 수신자 전체 식은 리터럴(키 등)을 담을 수 있어 이름과 메서드만 남긴다.
+                recv = receiver.id if isinstance(receiver, ast.Name) else (receiver.attr if isinstance(receiver, ast.Attribute) else "getLogger()")
                 found.append({
                     "file": file,
                     "line": sub.lineno,
-                    "kind": _u(func),
+                    "kind": f"{recv}.{func.attr}",
                     "strength": "strong" if func.attr in LOG_STRONG else "weak",
                 })
     return found
@@ -268,12 +270,20 @@ def _called_pairs(index: Any, rel: str, fn: ast.AST) -> list[tuple[str, ast.AST]
             target_node = index.funcs[target]
             extra.append((target[0], target_node))
             extra.extend(index.called_functions(target[0], target_node))
-    return pairs + extra
+    unique: dict[tuple[str, int], tuple[str, ast.AST]] = {}
+    for file, node in pairs + extra:
+        unique.setdefault((file, id(node)), (file, node))
+    return list(unique.values())
+
+
+def _dep_names(access: dict[str, Any]) -> list[str]:
+    """auth/role/other 의존성 이름을 중복 없이 모은다(role_deps 는 auth_deps 에도 들어 있다)."""
+    return list(dict.fromkeys(access.get("auth_deps", []) + access.get("role_deps", []) + access.get("other_deps", [])))
 
 
 def _dependency_pairs(index: Any, rel: str, access: dict[str, Any]) -> list[tuple[str, ast.AST]]:
     pairs: list[tuple[str, ast.AST]] = []
-    for name in access.get("auth_deps", []) + access.get("role_deps", []) + access.get("other_deps", []):
+    for name in _dep_names(access):
         dep_rel, symbol = index.resolve(rel, name)
         node = index.funcs.get((dep_rel, symbol))
         if node is None:
@@ -434,7 +444,7 @@ def _judge_rate(
                 continue
             if RATE_NAME_RE.search(dotted) or last in ("limit", "shared_limit"):
                 items.append(("endpoint", {"file": rel, "line": dec.lineno, "kind": "decorator"}))
-    for name in access.get("auth_deps", []) + access.get("role_deps", []) + access.get("other_deps", []):
+    for name in _dep_names(access):
         if RATE_NAME_RE.search(name):
             items.append(("dependency", {"file": rel, "line": ep["line"], "kind": f"dependency:{name}"}))
     for s in status_codes:
@@ -574,7 +584,7 @@ def analyze_detect_coverage(root: Path) -> dict[str, Any]:
         auth = analyze_auth_matrix(root)
         contracts = analyze_contracts_and_pipeline(root)
     except Exception as exc:  # noqa: BLE001 - 서버가 500을 내지 않게 사용자 오류로 돌려줍니다.
-        return {"error": f"탐지 사각지대를 분석하지 못했습니다: {exc}"}
+        return {"error": f"탐지 사각지대를 분석하지 못했습니다 ({type(exc).__name__})"}
 
     auth_by_id = {row["id"]: row for row in auth.get("endpoints", [])}
     contract_by_id = {row["id"]: row for row in contracts.get("contracts", [])}
@@ -589,7 +599,7 @@ def analyze_detect_coverage(root: Path) -> dict[str, Any]:
         try:
             rows.append(_analyze_endpoint(ep, index, names_by_file, auth_by_id, contract_by_id, warn_ids, devices, limiter_library))
         except Exception as exc:  # noqa: BLE001 - 해당 행만 기록하고 계속합니다(T10).
-            reason = f"이 API 계산 중 오류: {exc}"
+            reason = f"이 API 계산 중 오류 ({type(exc).__name__})"
             warnings.append(f"{ep.get('id', '?')}: {reason}")
             rows.append(_fallback_row(ep, reason))
 

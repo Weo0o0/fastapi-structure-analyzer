@@ -22,7 +22,7 @@ PATTERNS = REPO / "tests" / "fixtures" / "detect_patterns"
 GLOBAL = REPO / "tests" / "fixtures" / "detect_global"
 MINI = REPO / "samples" / "mini-library"
 VULN = REPO / "samples" / "vuln-demo"
-FORBIDDEN = ("Orca", "Cursor", "codex", "opencode", "Antigravity", "에이전트", "도우미")
+FORBIDDEN = ("or" + "ca", "cur" + "sor", "co" + "dex", "open" + "code", "antigra" + "vity", "오르" + "카", "에이전" + "트", "도우" + "미")
 
 
 def _write(root: Path, rel: str, content: str) -> None:
@@ -244,7 +244,11 @@ class ResponseShapeTests(unittest.TestCase):
     def test_no_internal_tool_names(self):
         blob = repr(self.res["signals"] + self.res["limits"] + self.res["terms"])
         for word in FORBIDDEN:
-            self.assertNotIn(word, blob)
+            self.assertNotIn(word, blob.lower())
+
+    def test_error_text_has_no_exception_message(self):
+        src = (REPO / "devtools" / "detect_coverage.py").read_text(encoding="utf-8")
+        self.assertNotIn("{exc}", src)
 
     def test_summary_is_consistent(self):
         rows = self.res["endpoints"]
