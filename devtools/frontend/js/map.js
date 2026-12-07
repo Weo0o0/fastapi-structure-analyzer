@@ -347,6 +347,7 @@ async function loadMap(manual = false) {
       else clearTrace();
     }
     if (manual) showToast("최신 코드로 지도를 새로고침했습니다.");
+    if (typeof loadMapDiag === "function") loadMapDiag(manual);
   } catch (err) {
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       LIVE_FAIL_COUNT = LIVE_DISCONNECT_THRESHOLD;
@@ -441,6 +442,7 @@ function populateApiSelect() {
 }
 
 function setMode(mode) {
+  if (typeof closeDiagPopover === "function") closeDiagPopover(false);
   MODE = mode;
   document.getElementById("btnLane").classList.toggle("active", mode === "lane");
   document.getElementById("btnCanvas").classList.toggle("active", mode === "canvas");
@@ -451,23 +453,314 @@ function setMode(mode) {
   renderAll();
 }
 
-function buildCardInner(f) {
-  const methods = [];
-  const seen = new Set();
-  (f.endpoints || []).forEach(ep => {
-    const m = ep.method || "";
-    if (m && !seen.has(m)) { seen.add(m); methods.push(m); }
+/* map-diag:start */
+const MAP_DIAG_SEV_KO = { CRITICAL: "치명", HIGH: "높음", MEDIUM: "중간", LOW: "낮음" };
+let MAP_DIAG = {
+  findings: [],
+  authEndpoints: [],
+  available: false,
+  enabled: false,
+  ruleIds: null,
+  reqSeq: 0,
+};
+let DIAG_POPOVER = null;
+
+function findingsForFile(findings, filePath) {
+  if (!Array.isArray(findings) || !filePath) return [];
+  return findings.filter(f => f && f.file === filePath);
+}
+
+// shortcut: 서비스 함수 진단은 파일 카드에만 표시. 라우터 함수로 자동 전파가 필요해지면 그때 올린다.
+function findingsForEndpoint(findings, ep) {
+  if (!Array.isArray(findings) || !ep || !ep.file) return [];
+  const epLine = ep.line != null ? Number(ep.line) : NaN;
+  const hasLine = Number.isFinite(epLine) && epLine > 0;
+  return findings.filter(f => {
+    if (!f || f.file !== ep.file) return false;
+    if (ep.func_name && f.func === ep.func_name) return true;
+    if (hasLine && f.line != null && Number(f.line) === epLine) return true;
+    return false;
   });
-  const methodHtml = methods.map(m => `<span class="node-method mono" title="HTTP 메서드">${esc(m)}</span>`).join("");
+}
+
+function isPublicEndpoint(authEndpoints, ep) {
+  if (!Array.isArray(authEndpoints) || !ep) return false;
+  const hit = authEndpoints.find(a => {
+    if (!a) return false;
+    if (ep.id && a.id) return a.id === ep.id;
+    if (ep.file && a.file && a.file !== ep.file) return false;
+    if (ep.method && a.method && ep.full_path && a.full_path) {
+      return a.method === ep.method && a.full_path === ep.full_path;
+    }
+    return Boolean(ep.func_name) && a.func_name === ep.func_name;
+  });
+  return Boolean(hit && (hit.level === "PUBLIC" || hit.level_label === "공개 API"));
+}
+
+function hasHighSeverity(findings) {
+  return Array.isArray(findings) && findings.some(f => f && (f.severity === "HIGH" || f.severity === "CRITICAL"));
+}
+
+function renderDiagCountBtn(count, isHigh, targetAttr, label) {
+  if (!count) return "";
+  const dot = isHigh ? `<span class="diag-dot" aria-hidden="true"></span>` : "";
+  const aria = `${label} 진단 ${count}건${isHigh ? ", 위험도 높음 이상 포함" : ""}`;
+  return `<button type="button" class="diag-count-btn mono" data-diag-count="${count}" ${targetAttr} aria-label="${esc(aria)}">${dot}<span>${count}</span></button>`;
+}
+
+function syncDiagToggleUi() {
+  const btn = document.getElementById("diagOverlayToggle");
+  if (!btn) return;
+  const active = Boolean(MAP_DIAG.enabled && MAP_DIAG.available);
+  btn.disabled = !MAP_DIAG.available;
+  btn.setAttribute("aria-pressed", active ? "true" : "false");
+}
+
+function toggleDiagOverlay() {
+  if (!MAP_DIAG.available) return;
+  MAP_DIAG.enabled = !MAP_DIAG.enabled;
+  syncDiagToggleUi();
+  applyHighlightState();
+}
+
+async function ensureDiagRuleIds() {
+  if (MAP_DIAG.ruleIds && typeof MAP_DIAG.ruleIds.has === "function") return MAP_DIAG.ruleIds;
+  if (typeof loadRuleIds !== "function") return new Set();
+  try {
+    const ids = await loadRuleIds();
+    MAP_DIAG.ruleIds = (ids && typeof ids.has === "function") ? ids : new Set();
+  } catch {
+    MAP_DIAG.ruleIds = new Set();
+  }
+  return MAP_DIAG.ruleIds;
+}
+
+function refreshDiagCards() {
+  if (!DATA || MODE === "erd") return;
+  const container = MODE === "lane" ? "#laneStage" : "#canvasNodes";
+  document.querySelectorAll(`${container} .node-card`).forEach(card => {
+    const f = DATA.files.find(x => x.path === card.dataset.file);
+    if (!f) return;
+    const traceBadge = card.querySelector(".trace-step-badge");
+    card.innerHTML = buildCardInner(f);
+    if (traceBadge) card.appendChild(traceBadge);
+  });
+  applyHighlightState();
+  if (MODE === "lane") requestAnimationFrame(drawLaneEdges);
+  else requestAnimationFrame(drawCanvasEdges);
+}
+
+async function loadMapDiag(manual = false) {
+  const toggleEl = document.getElementById("diagOverlayToggle");
+  if (!toggleEl) return;
+  const seq = ++MAP_DIAG.reqSeq;
+
+  const fetchAudit = async () => {
+    if (seq === 1 && !manual && typeof AUDIT_DATA !== "undefined" && AUDIT_DATA && !AUDIT_DATA.error && Array.isArray(AUDIT_DATA.findings)) {
+      return AUDIT_DATA.findings;
+    }
+    const res = await fetch("/api/audit", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const d = await res.json();
+    if (!d || d.error || !Array.isArray(d.findings)) throw new Error("invalid audit");
+    return d.findings;
+  };
+
+  const fetchAuth = async () => {
+    const res = await fetch("/api/auth_matrix", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const d = await res.json();
+    if (!d || d.error || !Array.isArray(d.endpoints)) throw new Error("invalid auth");
+    return d.endpoints;
+  };
+
+  const [auditRes, authRes] = await Promise.allSettled([fetchAudit(), fetchAuth()]);
+  if (seq !== MAP_DIAG.reqSeq) return;
+
+  if (auditRes.status === "fulfilled") {
+    MAP_DIAG.findings = auditRes.value;
+    MAP_DIAG.available = true;
+  } else {
+    MAP_DIAG.findings = [];
+    MAP_DIAG.available = false;
+    MAP_DIAG.enabled = false;
+    closeDiagPopover(false);
+  }
+  MAP_DIAG.authEndpoints = authRes.status === "fulfilled" ? authRes.value : [];
+
+  syncDiagToggleUi();
+  refreshDiagCards();
+
+  if (MAP_DIAG.available && MAP_DIAG.findings.length && MAP_DIAG.ruleIds === null) {
+    ensureDiagRuleIds();
+  }
+}
+
+function findEndpointById(epId) {
+  if (!DATA || !epId) return null;
+  if (Array.isArray(DATA.endpoints)) {
+    const hit = DATA.endpoints.find(e => e && e.id === epId);
+    if (hit) return hit;
+  }
+  for (const f of (DATA.files || [])) {
+    const hit = (f.endpoints || []).find(e => e && e.id === epId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function buildDiagPopoverHtml(targetLabel, findings, ruleIds, canOpenRule) {
+  const knownIds = (ruleIds && typeof ruleIds.has === "function") ? ruleIds : null;
+  const rows = findings.map(it => {
+    const sevKey = String(it.severity || "").toUpperCase();
+    const sevKo = MAP_DIAG_SEV_KO[sevKey] || String(it.severity || "");
+    const isHigh = sevKey === "HIGH" || sevKey === "CRITICAL";
+    const line = Number(it.line) || 1;
+    const ruleId = String(it.id || "");
+    const ruleBtn = (canOpenRule && ruleId && knownIds && knownIds.has(ruleId))
+      ? `<button type="button" class="btn btn-ghost diag-rule-btn" data-rule-open="${esc(ruleId)}">규칙 보기</button>`
+      : "";
+    return `
+      <div class="diag-pop-item">
+        <div class="diag-pop-row">
+          <span class="diag-pop-id mono">${esc(ruleId)}</span>
+          <span class="diag-pop-sev ${isHigh ? "is-high" : ""}">${esc(sevKo)}</span>
+        </div>
+        ${it.title ? `<div class="diag-pop-title">${esc(it.title)}</div>` : ""}
+        <div class="diag-pop-actions">
+          <button type="button" class="line-jump mono" data-jump="${esc(it.file)}" data-line="${line}">${esc(it.file)}:${line}</button>
+          ${ruleBtn}
+        </div>
+      </div>`;
+  }).join("");
+  return `
+    <div class="diag-pop-head">
+      <div class="diag-pop-head-main">
+        <span class="diag-pop-target mono">${esc(targetLabel)}</span>
+        <span class="diag-pop-count">진단 ${findings.length}건</span>
+      </div>
+      <button type="button" class="btn btn-ghost diag-pop-close" data-diag-close="1" aria-label="진단 목록 닫기">닫기</button>
+    </div>
+    <div class="diag-pop-list">${rows}</div>`;
+}
+
+function isDiagPopoverOpen() {
+  return Boolean(DIAG_POPOVER && document.getElementById("diagPopover"));
+}
+
+function closeDiagPopover(restoreFocus = false) {
+  const prevAnchor = DIAG_POPOVER ? DIAG_POPOVER.anchor : null;
+  DIAG_POPOVER = null;
+  const pop = document.getElementById("diagPopover");
+  if (pop) pop.remove();
+  if (restoreFocus && prevAnchor && prevAnchor.isConnected && typeof prevAnchor.focus === "function") {
+    prevAnchor.focus();
+  }
+}
+
+function positionDiagPopover(pop, anchor) {
+  if (!pop || !anchor || typeof anchor.getBoundingClientRect !== "function") return;
+  const r = anchor.getBoundingClientRect();
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
+  const pw = pop.offsetWidth || 340;
+  const ph = pop.offsetHeight || 220;
+  let left = r.right + 8;
+  if (left + pw > vw - 12) left = Math.max(12, r.left - pw - 8);
+  if (left + pw > vw - 12) left = Math.max(12, vw - pw - 12);
+  let top = r.top;
+  if (top + ph > vh - 12) top = Math.max(12, vh - ph - 12);
+  pop.style.left = Math.round(left) + "px";
+  pop.style.top = Math.round(top) + "px";
+}
+
+function renderDiagPopoverBody() {
+  if (!DIAG_POPOVER) return;
+  const pop = document.getElementById("diagPopover");
+  if (!pop) return;
+  const canOpen = typeof openRuleInCatalog === "function";
+  pop.innerHTML = buildDiagPopoverHtml(DIAG_POPOVER.targetLabel, DIAG_POPOVER.findings, MAP_DIAG.ruleIds, canOpen);
+  positionDiagPopover(pop, DIAG_POPOVER.anchor);
+}
+
+async function openDiagPopover(anchorBtn) {
+  if (!anchorBtn || !MAP_DIAG.available) return;
+  const epId = anchorBtn.dataset.epId || "";
+  const filePath = anchorBtn.dataset.file || "";
+  const kind = epId ? "endpoint" : "file";
+  const key = epId || filePath;
+  if (!key) return;
+
+  if (DIAG_POPOVER && DIAG_POPOVER.kind === kind && DIAG_POPOVER.key === key) {
+    closeDiagPopover(true);
+    return;
+  }
+
+  let findings = [];
+  let targetLabel = filePath;
+  if (kind === "endpoint") {
+    const ep = findEndpointById(epId);
+    if (!ep) return;
+    findings = findingsForEndpoint(MAP_DIAG.findings, ep);
+    targetLabel = `${ep.method || ""} ${ep.full_path || ep.raw_path || ep.func_name || ""}`.trim();
+  } else {
+    findings = findingsForFile(MAP_DIAG.findings, filePath);
+  }
+  if (!findings.length) {
+    closeDiagPopover(false);
+    return;
+  }
+
+  let pop = document.getElementById("diagPopover");
+  if (!pop) {
+    pop = document.createElement("div");
+    pop.id = "diagPopover";
+    pop.className = "diag-popover";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", "진단 항목 목록");
+    document.body.appendChild(pop);
+  }
+
+  DIAG_POPOVER = { anchor: anchorBtn, kind, key, targetLabel, findings };
+  renderDiagPopoverBody();
+  const focusTarget = pop.querySelector("[data-jump], [data-diag-close]");
+  if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
+
+  if (MAP_DIAG.ruleIds === null && typeof loadRuleIds === "function") {
+    const token = DIAG_POPOVER;
+    await ensureDiagRuleIds();
+    if (DIAG_POPOVER === token) renderDiagPopoverBody();
+  }
+}
+/* map-diag:end */
+
+function buildCardInner(f) {
   const dir = f.dir === "." ? "/" : f.dir;
   const metaExtra = getFileDiff(f).status === "new" ? " · 새 파일" : (getFileDiff(f).status === "mod" ? " · 수정됨" : "");
+  const fileFindings = MAP_DIAG.available ? findingsForFile(MAP_DIAG.findings, f.path) : [];
+  const fileBtn = renderDiagCountBtn(fileFindings.length, hasHighSeverity(fileFindings), `data-file="${esc(f.path)}"`, f.name);
+  const endpoints = Array.isArray(f.endpoints) ? f.endpoints : [];
+  const endpointsHtml = endpoints.length ? `<div class="node-endpoints">${endpoints.map(ep => {
+    const epFindings = MAP_DIAG.available ? findingsForEndpoint(MAP_DIAG.findings, ep) : [];
+    const epCount = epFindings.length;
+    const isPub = MAP_DIAG.authEndpoints.length ? isPublicEndpoint(MAP_DIAG.authEndpoints, ep) : false;
+    const pubHtml = isPub ? `<span class="node-ep-public">공개</span>` : "";
+    const epLabel = `${ep.method || ""} ${ep.full_path || ep.raw_path || ep.func_name || ""}`.trim();
+    const epBtn = renderDiagCountBtn(epCount, hasHighSeverity(epFindings), `data-ep-id="${esc(ep.id)}"`, epLabel);
+    return `<div class="node-ep-row" data-ep-id="${esc(ep.id)}" data-ep-count="${epCount}">` +
+      `<span class="node-method node-ep-method mono">${esc(ep.method || "")}</span>` +
+      `<span class="node-ep-path mono">${esc(ep.full_path || ep.raw_path || "/")}</span>` +
+      pubHtml + epBtn +
+      `</div>`;
+  }).join("")}</div>` : "";
   return `
     <div class="node-title-row">
       ${iconForFile(f)}
       <span class="node-name">${esc(f.name)}</span>
+      ${fileBtn}
     </div>
     <div class="node-dir">${esc(dir)} · ${f.lines}줄${metaExtra}</div>
-    ${methodHtml ? `<div class="node-methods">${methodHtml}</div>` : ""}
+    ${endpointsHtml}
   `;
 }
 
@@ -534,7 +827,11 @@ function renderLaneMode() {
         card.dataset.file = f.path;
         card.style.setProperty("--node-color", calmColor(f.color));
         card.innerHTML = buildCardInner(f);
-        card.onclick = (e) => { e.stopPropagation(); selectFile(f.path); };
+        card.onclick = (e) => {
+          if (e.target.closest("[data-diag-count]")) return;
+          e.stopPropagation();
+          selectFile(f.path);
+        };
         listEl.appendChild(card);
       });
     }
@@ -587,12 +884,16 @@ function renderCanvasMode() {
 
     let moved = false;
     card.onmousedown = (e) => {
-      if (e.target.closest(".api-chip")) return;
+      if (e.target.closest(".api-chip, [data-diag-count]")) return;
       e.stopPropagation();
       moved = false;
       DRAG_NODE = { kind: "canvas", id: f.path, el: card, startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y, onMove: () => { moved = true; } };
     };
-    card.onclick = (e) => { e.stopPropagation(); if (!moved) selectFile(f.path); };
+    card.onclick = (e) => {
+      if (e.target.closest("[data-diag-count]")) return;
+      e.stopPropagation();
+      if (!moved) selectFile(f.path);
+    };
     nodesEl.appendChild(card);
   });
 
@@ -817,6 +1118,7 @@ function applyHighlightState() {
     c.classList.remove("dim", "connected", "selected", "trace-focus");
     const oldBadge = c.querySelector(".trace-step-badge");
     if (oldBadge) oldBadge.remove();
+    c.querySelectorAll(".node-ep-row.dim").forEach(r => r.classList.remove("dim"));
   });
 
   if (ACTIVE_TRACE) {
@@ -857,6 +1159,17 @@ function applyHighlightState() {
       const passSearch = !q || (fObj && JSON.stringify(fObj).toLowerCase().includes(q));
       c.classList.add((passChanged && passSearch) ? "connected" : "dim");
     });
+  } else if (MAP_DIAG.enabled && MAP_DIAG.available) {
+    cards.forEach(c => {
+      const fFindings = findingsForFile(MAP_DIAG.findings, c.dataset.file);
+      if (!fFindings.length) {
+        c.classList.add("dim");
+      } else {
+        c.querySelectorAll(".node-ep-row").forEach(r => {
+          if (!Number(r.dataset.epCount)) r.classList.add("dim");
+        });
+      }
+    });
   }
 
   if (MODE === "lane") drawLaneEdges();
@@ -867,6 +1180,7 @@ function applyFilters() { applyHighlightState(); }
 
 /* ------------------ 우측 상세 패널 (3탭: 기능·연결 / 코드·주석 / 원리·의도) ------------------ */
 function selectFile(filePath, focusLine = 0) {
+  if (typeof closeDiagPopover === "function") closeDiagPopover(false);
   SELECTED_FILE = filePath;
   document.getElementById("drawer").classList.remove("closed");
   renderDrawer(focusLine);
@@ -883,7 +1197,11 @@ function closeDrawer() {
 }
 
 function onBgClick(e) {
-  if (e.target.closest(".node-card") || e.target.closest(".erd-card") || e.target.closest(".canvas-controls") || e.target.closest(".trace-dock")) return;
+  if (e.target.closest(".node-card") || e.target.closest(".erd-card") || e.target.closest(".canvas-controls") || e.target.closest(".trace-dock") || e.target.closest(".diag-popover")) return;
+  if (typeof isDiagPopoverOpen === "function" && isDiagPopoverOpen()) {
+    closeDiagPopover(false);
+    return;
+  }
   if (SELECTED_FILE || SELECTED_ERD_MODEL) closeDrawer();
   else if (GLOSSARY_HIGHLIGHT) clearGlossaryHighlight();
 }
@@ -1814,10 +2132,17 @@ window.addEventListener("mouseup", () => {
 
 window.addEventListener("resize", () => {
   applyDrawerWidth(DRAWER_WIDTH, false);
+  if (typeof closeDiagPopover === "function") closeDiagPopover(false);
   if (MODE === "lane") drawLaneEdges();
 });
 
 document.addEventListener("keydown", (e) => {
+  const diagTrigger = e.target && e.target.closest && e.target.closest("[data-diag-count], [data-diag-toggle]");
+  if (diagTrigger && (e.key === "Enter" || e.key === " ")) {
+    e.preventDefault();
+    diagTrigger.click();
+    return;
+  }
   const card = e.target && e.target.closest && e.target.closest(".node-card, .erd-card");
   if (card && e.target === card && (e.key === "Enter" || e.key === " ")) {
     e.preventDefault();
@@ -1855,6 +2180,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "Escape") {
+    if (typeof isDiagPopoverOpen === "function" && isDiagPopoverOpen()) { closeDiagPopover(true); return; }
     const more = document.getElementById("moreWrap");
     if (more && more.classList.contains("open")) { closeMoreMenu(); return; }
     if (glossOpen) closeGlossary();
@@ -1864,6 +2190,49 @@ document.addEventListener("keydown", (e) => {
   }
 });
 document.addEventListener("click", (e) => {
+  const diagToggle = e.target.closest && e.target.closest("[data-diag-toggle]");
+  if (diagToggle) {
+    e.stopPropagation();
+    if (typeof toggleDiagOverlay === "function") toggleDiagOverlay();
+    return;
+  }
+  const diagCount = e.target.closest && e.target.closest("[data-diag-count]");
+  if (diagCount) {
+    e.stopPropagation();
+    if (typeof openDiagPopover === "function") openDiagPopover(diagCount);
+    return;
+  }
+  const diagClose = e.target.closest && e.target.closest("[data-diag-close]");
+  if (diagClose) {
+    e.stopPropagation();
+    if (typeof closeDiagPopover === "function") closeDiagPopover(true);
+    return;
+  }
+  const ruleOpen = e.target.closest && e.target.closest("[data-rule-open]");
+  if (ruleOpen) {
+    e.stopPropagation();
+    const ruleId = ruleOpen.dataset.ruleOpen;
+    if (typeof closeDiagPopover === "function") closeDiagPopover(false);
+    if (ruleId && typeof openRuleInCatalog === "function") openRuleInCatalog(ruleId);
+    return;
+  }
+  const popJump = e.target.closest && e.target.closest("#diagPopover [data-jump]");
+  if (popJump) {
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+    const targetFile = popJump.dataset.jump;
+    const line = Number(popJump.dataset.line) || 1;
+    if (typeof closeDiagPopover === "function") closeDiagPopover(false);
+    if (targetFile) {
+      if (!targetFile.endsWith(".py") && typeof onTreeFileClick === "function") onTreeFileClick(targetFile, false);
+      else jumpCode(targetFile, line);
+    }
+    return;
+  }
+  if (typeof isDiagPopoverOpen === "function" && isDiagPopoverOpen()) {
+    const pop = document.getElementById("diagPopover");
+    if (pop && !pop.contains(e.target)) closeDiagPopover(false);
+  }
   const retryBtn = e.target.closest && e.target.closest("[data-map-retry]");
   if (retryBtn) {
     e.stopPropagation();
@@ -1882,5 +2251,7 @@ document.addEventListener("click", (e) => {
 initShowHints();
 initDrawerResize();
 initLiveStatus();
+const _laneViewEl = document.getElementById("laneView");
+if (_laneViewEl) _laneViewEl.addEventListener("scroll", () => closeDiagPopover(false), { passive: true });
 loadMap(false);
 setInterval(pollChanges, 2000);
