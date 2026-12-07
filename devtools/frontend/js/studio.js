@@ -20,6 +20,8 @@ document.addEventListener("click", (e) => {
   if (ruleCat) { setRulesCategory(ruleCat.dataset.ruleCat); return; }
   const clip = e.target.closest("[data-clip]");
   if (clip) { clip.classList.toggle("open"); return; }
+  const detectFilter = e.target.closest("[data-detect-filter]");
+  if (detectFilter) { DETECT_FILTER = detectFilter.dataset.detectFilter || "ALL"; renderDeepTab(); return; }
   const link = e.target.closest("[data-jump]");
   if (!link) return;
   if (link.closest("#auditBg")) closeStudioModal("auditBg");
@@ -98,6 +100,7 @@ function copyStudioText(txt, msg = "클립보드에 복사했습니다.") {
 let DEEP_TAB = "auth";
 let DEEP_CACHE = {};
 let AUTH_FILTER = "ALL";
+let DETECT_FILTER = "ALL";
 let CONTRACT_QUERY = "";
 let CONTRACT_CATEGORY = "ALL";
 const DEEP_SEV_KO = { CRITICAL: "치명", HIGH: "높음", MEDIUM: "중간", LOW: "낮음" };
@@ -160,6 +163,7 @@ async function loadDeepTab(tab, force = false) {
     outbound: "/api/outbound",
     testmap: "/api/test_map",
     envflow: "/api/env_flow",
+    detect: "/api/detect_coverage",
   };
   if (force || !DEEP_CACHE[tab]) {
     body.innerHTML = `<div class="empty-state">분석 데이터를 불러오는 중...</div>`;
@@ -189,6 +193,7 @@ function renderDeepTab() {
 
   if (DEEP_TAB === "testmap") { renderTestMap(d, body); return; }
   if (DEEP_TAB === "envflow") { renderEnvFlow(d, body); return; }
+  if (DEEP_TAB === "detect") { renderDetectCoverage(d, body); return; }
 
   /* --- 탭 1: 1. 인증·인가 매트릭스 --- */
   if (DEEP_TAB === "auth") {
@@ -543,6 +548,225 @@ function renderEnvFlow(d, body) {
     ${(d.findings || []).map(f => `<div class="finding-card"><div style="display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;"><strong style="font-weight:600;">${esc(f.title)}</strong> ${lessonChip(f.lesson || "P27")}</div><div class="finding-desc"><b>무엇인가요?</b> ${esc(f.what)}</div><details class="disclose" style="margin-top:var(--space-2);"><summary>왜 중요한가요 · 어떻게 고치나요</summary><div class="disclose-body"><div><b>왜 중요한가요?</b> ${esc(f.why)}</div><div style="margin-top:var(--space-1);"><b>어떻게 고치나요?</b> ${esc(f.fix)}</div></div></details></div>`).join("")}
     ${SHOW_HINTS ? `<div class="code-hint">컨테이너 안의 localhost는 자기 자신입니다. 같은 compose 네트워크에서는 서비스 이름으로 연결합니다.</div>` : ""}
     ${(d.warnings || []).map(w => `<div class="sec-box">${esc(w)}</div>`).join("")}`;
+}
+
+function detectStateClass(status) {
+  const key = String(status || "").toUpperCase();
+  if (key === "COVERED") return "is-covered";
+  if (key === "PARTIAL") return "is-partial";
+  if (key === "MISSING") return "is-missing";
+  return "is-na";
+}
+
+function filterDetectRows(rows, filter) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!filter || filter === "ALL") return list;
+  return list.filter(ep => ep && ep.overall === filter);
+}
+
+function renderDetectCoverage(d, body) {
+  if (!d || d.error) {
+    body.innerHTML = `<div class="sec-box">${esc((d && d.error) || "분석 데이터를 불러오지 못했습니다.")}</div>`;
+    return;
+  }
+  const activeFilter = (typeof DETECT_FILTER !== "undefined" && DETECT_FILTER) ? DETECT_FILTER : "ALL";
+  const endpoints = Array.isArray(d.endpoints) ? d.endpoints : [];
+  const summary = d.summary || {};
+  const ov = summary.overall || {};
+  const total = summary.total != null ? Number(summary.total) : endpoints.length;
+  const goodCnt = ov.GOOD != null ? Number(ov.GOOD) : endpoints.filter(e => e.overall === "GOOD").length;
+  const reviewCnt = ov.REVIEW != null ? Number(ov.REVIEW) : endpoints.filter(e => e.overall === "REVIEW").length;
+  const blindCnt = ov.BLIND != null ? Number(ov.BLIND) : endpoints.filter(e => e.overall === "BLIND").length;
+
+  const sigOrder = [
+    { id: "log", title: "로그 남기기" },
+    { id: "auth", title: "인증 실패 처리" },
+    { id: "exception", title: "예외 처리" },
+    { id: "rate", title: "요청 제한" },
+  ];
+  const signals = Array.isArray(d.signals) ? d.signals : [];
+  const sigMap = {};
+  signals.forEach(s => { if (s && s.id) sigMap[s.id] = s; });
+  const terms = Array.isArray(d.terms) ? d.terms : [];
+  const limits = Array.isArray(d.limits) ? d.limits : [];
+  const statusFallback = { COVERED: "있음", PARTIAL: "일부", MISSING: "없음", NA: "해당 없음" };
+  const overallFallback = { GOOD: "양호", REVIEW: "보강 필요", BLIND: "사각지대" };
+
+  const jumpBtn = (file, line, label) => {
+    if (!file) return `<span class="detect-muted">${esc(label || "")}</span>`;
+    const ln = Number(line) || 1;
+    const text = label || `${file}:${ln}`;
+    return `<button type="button" class="line-jump mono" data-jump="${esc(file)}" data-line="${ln}">${esc(text)}</button>`;
+  };
+  const renderGlobalList = (items) => {
+    if (!items.length) return `<span class="detect-muted">없음</span>`;
+    return items.map(it => `<span class="detect-global-item"><span class="mono">${esc(it.name || "")}</span>${it.file ? ` ${jumpBtn(it.file, it.line)}` : ""}</span>`).join("");
+  };
+
+  const g = d.global || {};
+  const gLogging = Array.isArray(g.logging) ? g.logging : [];
+  const gExc = g.exception || {};
+  const gCatchAll = Array.isArray(gExc.catch_all) ? gExc.catch_all : [];
+  const gSpecific = Array.isArray(gExc.specific) ? gExc.specific : [];
+  const gRate = Array.isArray(g.rate_limit) ? g.rate_limit : [];
+  const rows = filterDetectRows(endpoints, activeFilter);
+
+  const filterChips = [
+    { key: "ALL", label: "전체", count: total },
+    { key: "BLIND", label: "사각지대", count: blindCnt },
+    { key: "REVIEW", label: "보강 필요", count: reviewCnt },
+    { key: "GOOD", label: "양호", count: goodCnt },
+  ];
+
+  const tableRowsHtml = rows.map(ep => {
+    const attention = new Set(Array.isArray(ep.attention) ? ep.attention : []);
+    const sigCells = sigOrder.map(({ id }) => {
+      const sig = ep[id] || {};
+      const status = sig.status || "NA";
+      const isRate = id === "rate";
+      const rateRequired = isRate && Boolean(sig.required);
+      const showDot = status === "MISSING" && attention.has(id) && (!isRate || rateRequired);
+      const stateCls = detectStateClass(status);
+      const optCls = isRate && !rateRequired ? " is-optional" : "";
+      const statusLabel = sig.status_label || statusFallback[status] || status;
+      return `<td class="detect-sig-col"><span class="detect-cell">${showDot ? `<span class="detect-dot" aria-hidden="true"></span>` : ""}<span class="detect-state ${stateCls}${optCls}">${esc(statusLabel)}</span>${rateRequired ? `<span class="detect-scope">필수</span>` : ""}${sig.scope_label ? `<span class="detect-scope">${esc(sig.scope_label)}</span>` : ""}</span></td>`;
+    }).join("");
+
+    const overall = ep.overall || "";
+    const overallLabel = ep.overall_label || overallFallback[overall] || overall;
+    const isBlind = overall === "BLIND";
+    const overallCls = overall === "GOOD" ? "is-good" : isBlind ? "is-blind" : "is-review";
+    const methodPath = `${ep.method || ""} ${ep.full_path || ""}`.trim();
+    const epLine = Number(ep.line) || 1;
+
+    const evidenceItems = sigOrder.map(({ id, title }) => {
+      const sig = ep[id] || {};
+      const sigTitle = (sigMap[id] && sigMap[id].title) || title;
+      const evs = Array.isArray(sig.evidence) ? sig.evidence : [];
+      const evTotal = sig.evidence_total != null ? Number(sig.evidence_total) : evs.length;
+      const evHtml = evs.length
+        ? `${evs.map(ev => `<span class="detect-ev-item">${jumpBtn(ev.file, ev.line)}${ev.kind ? `<span class="detect-ev-kind mono">${esc(ev.kind)}</span>` : ""}</span>`).join("")}${evTotal > evs.length ? `<span class="detect-muted">외 ${evTotal - evs.length}건</span>` : ""}`
+        : `<span class="detect-muted">코드에서 찾지 못했습니다</span>`;
+      return `<div class="detect-ev-row"><span class="detect-ev-sig">${esc(sigTitle)}</span><div class="detect-ev-list">${evHtml}</div></div>`;
+    }).join("");
+
+    const gaps = Array.isArray(ep.gaps) ? ep.gaps : [];
+    const notes = Array.isArray(ep.notes) ? ep.notes : [];
+
+    return `
+      <tr class="detect-main-row">
+        <td class="detect-api-col">
+          <div class="detect-api-main mono" title="${esc(methodPath)}">
+            <b class="detect-method">${esc(ep.method || "")}</b>
+            <span class="detect-path">${esc(ep.full_path || "")}</span>
+          </div>
+          <div class="detect-api-meta">
+            ${ep.file ? jumpBtn(ep.file, epLine) : ""}
+            ${ep.level_label ? `<span class="detect-scope">${esc(ep.level_label)}</span>` : ""}
+          </div>
+        </td>
+        ${sigCells}
+        <td class="detect-sig-col">
+          <span class="detect-cell">
+            ${isBlind ? `<span class="detect-dot" aria-hidden="true"></span>` : ""}
+            <span class="detect-overall ${overallCls}">${esc(overallLabel)}</span>
+          </span>
+        </td>
+      </tr>
+      <tr class="detect-detail-row">
+        <td colspan="6" class="detect-detail-cell">
+          <details class="disclose detect-evidence">
+            <summary>근거 보기</summary>
+            <div class="disclose-body">
+              ${evidenceItems}
+              ${gaps.length ? `<div class="detect-detail-sec"><div class="detect-detail-lbl">부족한 신호</div><ul class="detect-detail-list">${gaps.map(item => `<li>${esc(item)}</li>`).join("")}</ul></div>` : ""}
+              ${notes.length ? `<div class="detect-detail-sec"><div class="detect-detail-lbl">점검 참고</div><ul class="detect-detail-list">${notes.map(item => `<li>${esc(item)}</li>`).join("")}</ul></div>` : ""}
+            </div>
+          </details>
+        </td>
+      </tr>`;
+  }).join("");
+
+  body.innerHTML = `
+    <div class="sec-head">
+      <div>
+        <div class="sec-head-title">탐지 사각지대 점검</div>
+        <div class="sec-head-desc">사고가 나면 흔적이 남는지 API마다 확인합니다. 코드만 읽어서 본 결과라 실제 운영 설정은 반영되지 않습니다.</div>
+      </div>
+    </div>
+
+    <div class="detect-bar">
+      <div class="detect-summary">${total}개 API 중 양호 ${goodCnt} · 보강 필요 ${reviewCnt} · 사각지대 ${blindCnt}</div>
+      <div class="seg-toggle" role="group" aria-label="탐지 상태 필터">
+        ${filterChips.map(c => `<button type="button" class="seg-btn ${activeFilter === c.key ? "active" : ""}" data-detect-filter="${c.key}" aria-pressed="${activeFilter === c.key ? "true" : "false"}">${c.label} ${c.count}</button>`).join("")}
+      </div>
+    </div>
+
+    <div class="sec-box detect-global">
+      <div class="sec-title"><span>전역 장치</span></div>
+      <div class="detect-global-row"><span class="detect-global-lbl">요청 로그 미들웨어</span><div class="detect-global-val">${renderGlobalList(gLogging)}</div></div>
+      <div class="detect-global-row"><span class="detect-global-lbl">전체 예외 장치</span><div class="detect-global-val">${renderGlobalList(gCatchAll)}</div></div>
+      <div class="detect-global-row"><span class="detect-global-lbl">특정 예외 처리기</span><div class="detect-global-val">${gSpecific.length ? `<span class="detect-global-cnt">${gSpecific.length}개</span>${renderGlobalList(gSpecific)}` : `<span class="detect-muted">없음</span>`}</div></div>
+      <div class="detect-global-row"><span class="detect-global-lbl">요청 제한 장치</span><div class="detect-global-val">${gRate.length ? renderGlobalList(gRate) : `<span class="detect-muted">${g.limiter_library ? "없음 (제한 라이브러리 감지됨)" : "없음"}</span>`}</div></div>
+      <div class="detect-global-note">전역은 모든 API에 적용되지만 이 API만의 처리는 아닙니다.</div>
+    </div>
+
+    <div class="sec-box detect-table-wrap">
+      ${rows.length ? `
+        <table class="mini-table detect-table">
+          <thead>
+            <tr>
+              <th scope="col">API</th>
+              ${sigOrder.map(({ id, title }) => {
+                const s = sigMap[id] || {};
+                const hTitle = s.title || title;
+                const hQ = s.question || "";
+                return `<th scope="col" class="detect-sig-th"><div class="detect-th-title">${esc(hTitle)}</div>${hQ ? `<div class="detect-th-q">${esc(hQ)}</div>` : ""}</th>`;
+              }).join("")}
+              <th scope="col">종합</th>
+            </tr>
+          </thead>
+          <tbody>${tableRowsHtml}</tbody>
+        </table>
+      ` : `<div class="empty-state">${endpoints.length ? "선택한 조건에 맞는 API가 없습니다." : "감지된 API가 없습니다."}</div>`}
+    </div>
+
+    <div class="detect-limit-banner">코드만 읽어 본 결과입니다. 서버 설정, 로그 수집 설정, 프록시·게이트웨이의 제한은 보이지 않습니다.</div>
+    <details class="disclose detect-guide">
+      <summary>이 점검을 읽는 법</summary>
+      <div class="disclose-body">
+        ${signals.length ? `
+          <div class="detect-guide-heading">네 가지 탐지 신호</div>
+          <dl class="detect-dl">
+            ${signals.map(s => `
+              <div class="detect-signal-item">
+                <dt class="detect-dt">${esc(s.title || "")}</dt>
+                <dd class="detect-dd">
+                  <div class="detect-dd-row"><span class="detect-dd-lbl">질문</span><span>${esc(s.question || "")}</span></div>
+                  <div class="detect-dd-row"><span class="detect-dd-lbl">왜 필요한가</span><span>${esc(s.why || "")}</span></div>
+                  <div class="detect-dd-row"><span class="detect-dd-lbl">어떻게 찾나</span><span>${esc(s.how || "")}</span></div>
+                </dd>
+              </div>
+            `).join("")}
+          </dl>
+        ` : ""}
+        ${terms.length ? `
+          <div class="detect-guide-heading">용어</div>
+          <dl class="detect-dl detect-terms">
+            ${terms.map(t => `<div class="detect-term-row"><dt class="detect-dt">${esc(t.term || "")}</dt><dd class="detect-dd">${esc(t.meaning || "")}</dd></div>`).join("")}
+          </dl>
+        ` : ""}
+        ${limits.length ? `
+          <div class="detect-guide-heading">한계</div>
+          <ol class="detect-limits-list">
+            ${limits.map(lim => `<li>${esc(lim)}</li>`).join("")}
+          </ol>
+        ` : ""}
+      </div>
+    </details>
+
+    ${(d.warnings || []).map(w => `<div class="sec-box detect-warning">${esc(typeof w === "string" ? w : (w.message || JSON.stringify(w)))}</div>`).join("")}
+  `;
 }
 
 /* ================== API 추적 집중 모드 (Trace-Scoped View) ================== */
