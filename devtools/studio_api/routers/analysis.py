@@ -11,6 +11,7 @@ import alembic_tracker
 import audit_engine
 import auth_matrix
 import contract_engine
+import detect_coverage
 import diagnosis_report
 import db_diff
 import envflow_engine
@@ -43,6 +44,11 @@ def auth(root: Path = Depends(get_root)) -> Any:
 @router.get("/contracts", summary="미들웨어 파이프라인 + API 계약서(상태코드)")
 def contracts(root: Path = Depends(get_root)) -> Any:
     return contract_engine.analyze_contracts_and_pipeline(root)
+
+
+@router.get("/detect_coverage", summary="탐지 사각지대 점검 (로그·인증 실패·예외·요청 제한)")
+def detect_coverage_api(root: Path = Depends(get_root)) -> Any:
+    return detect_coverage.analyze_detect_coverage(root)
 
 
 @router.get("/db_overview", summary="SQLite 실제 데이터 미리보기")

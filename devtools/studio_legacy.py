@@ -34,6 +34,7 @@ import audit_engine
 import auth_matrix
 import contract_engine
 import db_diff
+import detect_coverage
 import diagnosis_report
 import envflow_engine
 import live_errors
@@ -278,6 +279,10 @@ def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
 
             if parsed.path == "/api/contracts":
                 self._send_json(contract_engine.analyze_contracts_and_pipeline(root))
+                return
+
+            if parsed.path == "/api/detect_coverage":
+                self._send_json(detect_coverage.analyze_detect_coverage(root))
                 return
 
             if parsed.path == "/api/db_overview":
