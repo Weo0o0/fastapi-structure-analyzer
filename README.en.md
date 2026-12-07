@@ -48,6 +48,8 @@ The top area contains the **Function Lab** and a **More** menu. Its items are AP
 
 The Function Lab tabs are **Execution order**, **How values change**, **Line by line**, **As a DB query**, and **Functions it calls** (Korean labels in the UI). The file tree option **Hide empty package files** hides empty `__init__.py` files. If the map fails to load, the screen shows a notice with a **Retry** button.
 
+The number on a map file card or API row is how many diagnosis findings it has, and a red dot means severity High or above. Click the number to see rule IDs and lines, and use **View rule** to open the rules guide. **Diagnosis view** dims cards and rows without findings, and APIs that need no login get a **Public** mark (Korean labels in the UI).
+
 | Modal and tabs | Available items |
 |---|---|
 | API Deep Dive | Auth & Authorization · Middleware & API Contract · Live DB & SQL · Outbound, Upload & Tests · Test Map · Environment Flow |
