@@ -89,7 +89,7 @@ class GuardMiddlewareTests(unittest.TestCase):
         self.assertEqual(r.status_code, 400)
 
     def test_host_403_everywhere(self):
-        for path in ("/", "/api/map", "/docs", "/openapi.json", "/static/js/map.js"):
+        for path in ("/", "/api/map", "/docs", "/openapi.json", "/static/js/map.js", "/api/detect_coverage"):
             self.assertEqual(self.c.get(path, headers={"Host": "evil.example:8765"}).status_code, 403, path)
             self.assertEqual(self.c.get(path, headers={"Host": "127.0.0.1:9999"}).status_code, 403, path)
         for host in ("localhost:8765", "[::1]:8765", "127.0.0.1:8765"):
@@ -113,6 +113,7 @@ class DocsTests(unittest.TestCase):
             ("get", "/api/status"), ("get", "/api/map"), ("get", "/api/tree"), ("get", "/api/textfile"), ("get", "/api/file"),
             ("get", "/api/glossary"), ("get", "/api/xray_list"), ("get", "/api/xray"), ("get", "/api/trace_detail"),
             ("get", "/api/audit"), ("get", "/api/alembic"), ("get", "/api/auth_matrix"), ("get", "/api/contracts"),
+            ("get", "/api/detect_coverage"),
             ("get", "/api/db_overview"), ("get", "/api/outbound"), ("get", "/api/sandbox/spec"), ("post", "/api/sandbox/run"),
             ("get", "/api/live_errors"), ("post", "/api/live_errors"), ("post", "/api/live_errors/clear"),
             ("get", "/api/test_map"), ("get", "/api/env_flow"), ("get", "/api/log_config"),
@@ -222,7 +223,7 @@ class SameResponsesAsLegacyTests(unittest.TestCase):
                      "/api/file?path=main.py", "/api/file?path=nope.py", "/api/file?path=../x.py", "/api/glossary",
                      "/api/xray_list", "/api/xray?path=app/services/book_service.py&func=create_book&line=16",
                      f"/api/trace_detail?id={ep}", f"/api/sandbox/spec?id={ep}", "/api/audit", "/api/alembic",
-                     "/api/auth_matrix", "/api/contracts", "/api/db_overview", "/api/outbound", "/api/live_errors",
+                     "/api/auth_matrix", "/api/contracts", "/api/detect_coverage", "/api/db_overview", "/api/outbound", "/api/live_errors",
                      "/api/test_map", "/api/env_flow", "/api/log_config", "/api/live_errors/logs?levels=ERROR&after=0",
                      "/api/textfile?path=docker-compose.yml", "/api/diagnosis_report",
                      "/api/diagnosis_report?scope=all", "/api/rules", "/api/rules?category=SEC"]
