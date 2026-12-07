@@ -629,7 +629,7 @@ function renderDetectCoverage(d, body) {
       const stateCls = detectStateClass(status);
       const optCls = isRate && !rateRequired ? " is-optional" : "";
       const statusLabel = sig.status_label || statusFallback[status] || status;
-      return `<td class="detect-sig-col"><span class="detect-cell">${showDot ? `<span class="detect-dot" aria-hidden="true"></span>` : ""}<span class="detect-state ${stateCls}${optCls}">${esc(statusLabel)}</span>${rateRequired ? `<span class="detect-scope">필수</span>` : ""}${sig.scope_label ? `<span class="detect-scope">${esc(sig.scope_label)}</span>` : ""}</span></td>`;
+      return `<td class="detect-sig-col"><span class="detect-cell">${showDot ? `<span class="detect-dot" aria-hidden="true"></span>` : ""}<span class="detect-state ${stateCls}${optCls}">${esc(statusLabel)}</span>${rateRequired ? `<span class="detect-scope">필수</span>` : ""}${sig.scope_label && sig.scope !== "none" ? `<span class="detect-scope">${esc(sig.scope_label)}</span>` : ""}</span></td>`;
     }).join("");
 
     const overall = ep.overall || "";
@@ -650,7 +650,9 @@ function renderDetectCoverage(d, body) {
       return `<div class="detect-ev-row"><span class="detect-ev-sig">${esc(sigTitle)}</span><div class="detect-ev-list">${evHtml}</div></div>`;
     }).join("");
 
-    const gaps = Array.isArray(ep.gaps) ? ep.gaps : [];
+    // 서버의 gaps 는 신호 id(log/auth/exception/rate)이므로 signals 의 제목으로 바꿔 보여 준다.
+    const sigTitles = Object.fromEntries((Array.isArray(d.signals) ? d.signals : []).map(s => [s.id, s.title]));
+    const gaps = (Array.isArray(ep.gaps) ? ep.gaps : []).map(g => sigTitles[g] || g);
     const notes = Array.isArray(ep.notes) ? ep.notes : [];
 
     return `

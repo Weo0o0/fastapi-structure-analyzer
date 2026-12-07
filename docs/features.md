@@ -33,6 +33,7 @@ OpenAPI에서 가져온 모든 API operation입니다. 모든 응답은 JSON 객
 | GET | `/api/rules` | 규칙 도감 (규칙 정의와 현재 프로젝트의 걸린 항목 수) | JSON 객체 |
 | GET | `/api/auth_matrix` | 인증·인가 매트릭스 (401/403) | JSON 객체 |
 | GET | `/api/contracts` | 미들웨어 파이프라인 + API 계약서(상태코드) | JSON 객체 |
+| GET | `/api/detect_coverage` | 탐지 사각지대 점검 (로그·인증 실패·예외·요청 제한) | JSON 객체 |
 | GET | `/api/db_overview` | SQLite 실제 데이터 미리보기 | JSON 객체 |
 | GET | `/api/outbound` | 외부 호출·파일 업로드·테스트 커버리지 | JSON 객체 |
 | GET | `/api/alembic` | Alembic 마이그레이션 타임라인 & 모델 불일치(drift) | JSON 객체 |
