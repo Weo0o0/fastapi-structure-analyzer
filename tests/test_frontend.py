@@ -1077,5 +1077,306 @@ if (!clipHtml.includes('data-clip-toggle="1"') || !clipHtml.includes('env-clip')
         self.assertNotIn("typeIcon('test')", tests_block)
 
 
+class UiMapDiagMapTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (REPO / "devtools/frontend/index.html").read_text(encoding="utf-8")
+        cls.css = (REPO / "devtools/frontend/css/map.css").read_text(encoding="utf-8")
+        cls.js = (REPO / "devtools/frontend/js/map.js").read_text(encoding="utf-8")
+        cls.diag_css = "\n".join(
+            re.findall(r"/\* map-diag:start \*/(.*?)/\* map-diag:end \*/", cls.css, re.S)
+        )
+        cls.diag_js = "\n".join(
+            re.findall(r"/\* map-diag:start \*/(.*?)/\* map-diag:end \*/", cls.js, re.S)
+        )
+
+    def test_tiers_keep_diag_toggle_and_markers_studio_only(self):
+        m, x, s = fl.render_page("map"), fl.render_page("xray"), fl.render_page("studio")
+        for must in ("data-diag-toggle", "진단 보기", 'aria-pressed="false"', "빨간 점은 위험도 높음 이상"):
+            self.assertIn(must, s, must)
+        for tier_name, html in (("map", m), ("xray", x)):
+            for forbidden in ("data-diag-toggle", "진단 보기", "data-diag-count", "diag-dot", "node-ep-public", "빨간 점은 위험도 높음 이상"):
+                self.assertNotIn(forbidden, html, (tier_name, forbidden))
+
+    def test_map_diag_markers_contract_and_no_emoji(self):
+        card_fn = self.js.split("function buildCardInner(", 1)[1].split("function renderSubbarBadges(", 1)[0]
+        erd_fn = self.js.split("function renderErdMode()", 1)[1].split("function drawErdEdges()", 1)[0]
+        hl_fn = self.js.split("function applyHighlightState()", 1)[1].split("function applyFilters()", 1)[0]
+
+        for tok in (
+            "function findingsForFile(",
+            "function findingsForEndpoint(",
+            "function isPublicEndpoint(",
+            "data-diag-count",
+            "data-ep-id",
+            "공개",
+            "diag-dot",
+            "data-rule-open",
+            "data-jump",
+            'typeof loadRuleIds === "function"',
+            'typeof openRuleInCatalog === "function"',
+            "openRuleInCatalog(",
+            "치명", "높음", "중간", "낮음",
+        ):
+            self.assertIn(tok, self.js, tok)
+
+        self.assertIn("node-endpoints", card_fn)
+        self.assertNotIn("node-methods", card_fn)
+        self.assertNotIn("data-diag-count", erd_fn)
+        self.assertIn("MAP_DIAG.enabled && MAP_DIAG.available", hl_fn)
+        self.assertIn('classList.add("dim")', hl_fn)
+
+        added = self.diag_js + "\n" + card_fn
+        self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2460-\u2473]", added))
+        self.assertNotRegex(added, r"onclick\s*=\s*['\"][^'\"]*esc\(")
+
+    def test_map_diag_css_tokens_no_hex_and_dim_opacity_preserved(self):
+        self.assertTrue(self.diag_css.strip())
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", self.diag_css))
+        self.assertIsNone(re.search(r"gradient\(", self.diag_css, re.I))
+        self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", self.diag_css))
+        self.assertIn(".diag-dot", self.diag_css)
+        dot_rule = self.diag_css.split(".diag-dot", 1)[1].split("}", 1)[0]
+        self.assertIn("var(--red)", dot_rule)
+        self.assertNotIn("animation", dot_rule)
+        self.assertIn(":focus-visible", self.diag_css)
+        self.assertIsNone(re.search(r"\bopacity\s*:", self.diag_css))
+        self.assertIn(".node-card.dim { opacity: 1;", self.css)
+        self.assertIn("border-top: 3px solid var(--lane-color);", self.css)
+
+    def test_onclick_esc_caps_strict_for_map_diag(self):
+        caps = {"map.js": 8, "studio.js": 20, "xray.js": 8}
+        for name, cap in caps.items():
+            text = (REPO / "devtools/frontend/js" / name).read_text(encoding="utf-8")
+            got = len([ln for ln in text.splitlines() if re.search(r"onclick=.*esc\(", ln)])
+            self.assertLessEqual(got, cap, name)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_pure_binding_functions_and_render_in_node(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const escFn = source.slice(source.indexOf('function esc('), source.indexOf('function stripEmoji('));
+const diagSlice = source.slice(source.indexOf('/* map-diag:start */'), source.indexOf('/* map-diag:end */'));
+const cardFn = source.slice(source.indexOf('function buildCardInner('), source.indexOf('function renderSubbarBadges('));
+
+const ctx = {
+  iconForFile() { return '<svg></svg>'; },
+  getFileDiff() { return { status: 'same', label: '', delta: '' }; },
+  document: { getElementById() { return null; } },
+};
+const state = vm.runInNewContext(escFn + '\n' + diagSlice + '\n' + cardFn + '\n; ({ MAP_DIAG });', ctx);
+
+const findings = [
+  { id: 'DES-001', severity: 'HIGH', file: 'app/main.py', line: 94, func: 'health_check', title: '응답 스키마 미지정' },
+  { id: 'DB-002', severity: 'LOW', file: 'app/routers/authors.py', line: 31, func: 'list_authors', title: 'N+1 의심' },
+  { id: 'DES-003', severity: 'LOW', file: 'app/routers/loans.py', line: 16, func: 'list_my_loans', title: '페이지네이션 없음' },
+  { id: 'SEC-001', severity: 'CRITICAL', file: 'app/routers/reports.py', line: 12, func: '', title: '줄 일치 치명 항목' },
+  { id: 'SEC-014', severity: 'LOW', file: 'app/services/books.py', line: 36, func: 'check_can_modify', title: '서비스 권한 체크' },
+];
+const files = [
+  {
+    path: 'app/main.py', name: 'main.py', dir: 'app', lines: 100,
+    endpoints: [
+      { id: 'GET:app/main.py:10:root', method: 'GET', full_path: '/', func_name: 'root', file: 'app/main.py', line: 10 },
+      { id: 'GET:app/main.py:94:health_check', method: 'GET', full_path: '/health', func_name: 'health_check', file: 'app/main.py', line: 94 },
+    ],
+  },
+  {
+    path: 'app/routers/authors.py', name: 'authors.py', dir: 'app/routers', lines: 50,
+    endpoints: [
+      { id: 'GET:app/routers/authors.py:31:list_authors', method: 'GET', full_path: '/authors', func_name: 'list_authors', file: 'app/routers/authors.py', line: 31 },
+    ],
+  },
+  {
+    path: 'app/routers/loans.py', name: 'loans.py', dir: 'app/routers', lines: 40,
+    endpoints: [
+      { id: 'GET:app/routers/loans.py:16:list_my_loans', method: 'GET', full_path: '/loans/me', func_name: 'list_my_loans', file: 'app/routers/loans.py', line: 16 },
+    ],
+  },
+  {
+    path: 'app/routers/reports.py', name: 'reports.py', dir: 'app/routers', lines: 30,
+    endpoints: [
+      { id: 'GET:app/routers/reports.py:12:stock_report', method: 'GET', full_path: '/reports/stock', func_name: 'stock_report', file: 'app/routers/reports.py', line: 12 },
+    ],
+  },
+  { path: 'app/services/books.py', name: 'books.py', dir: 'app/services', lines: 70, endpoints: [] },
+  {
+    path: 'app/routers/books.py', name: 'books.py', dir: 'app/routers', lines: 90,
+    endpoints: [
+      { id: 'POST:app/routers/books.py:20:create_book', method: 'POST', full_path: '/books', func_name: 'create_book', file: 'app/routers/books.py', line: 20 },
+    ],
+  },
+];
+const authEndpoints = [
+  { id: 'GET:app/main.py:10:root', method: 'GET', full_path: '/', func_name: 'root', file: 'app/main.py', line: 10, level: 'PUBLIC', level_label: '공개 API' },
+  { id: 'GET:app/main.py:94:health_check', method: 'GET', full_path: '/health', func_name: 'health_check', file: 'app/main.py', line: 94, level: 'PUBLIC', level_label: '공개 API' },
+  { id: 'GET:app/routers/loans.py:16:list_my_loans', method: 'GET', full_path: '/loans/me', func_name: 'list_my_loans', file: 'app/routers/loans.py', line: 16, level: 'AUTH_REQUIRED', level_label: '로그인 필요' },
+  { id: 'POST:app/routers/books.py:20:create_book', method: 'POST', full_path: '/books', func_name: 'create_book', file: 'app/routers/books.py', line: 20, level: 'RBAC_OR_OWNER', level_label: '권한 필요' },
+];
+
+// 1) File totals match total findings
+const fileSum = files.reduce((acc, f) => acc + ctx.findingsForFile(findings, f.path).length, 0);
+if (fileSum !== findings.length) process.exit(11);
+
+// 2) Same file+func and same file+line match endpoint; service function stays file-only
+const healthF = ctx.findingsForEndpoint(findings, files[0].endpoints[1]);
+if (healthF.length !== 1 || healthF[0].id !== 'DES-001') process.exit(12);
+const reportF = ctx.findingsForEndpoint(findings, files[3].endpoints[0]);
+if (reportF.length !== 1 || reportF[0].id !== 'SEC-001') process.exit(13);
+const serviceOnly = ctx.findingsForFile(findings, 'app/services/books.py');
+if (serviceOnly.length !== 1 || serviceOnly[0].id !== 'SEC-014') process.exit(14);
+const fakeEpInService = { id: 'GET:app/services/books.py:5:other', file: 'app/services/books.py', func_name: 'other', line: 5 };
+if (ctx.findingsForEndpoint(findings, fakeEpInService).length !== 0) process.exit(15);
+
+// 3) Red dot only for HIGH or CRITICAL
+if (!ctx.hasHighSeverity(healthF)) process.exit(16);
+if (!ctx.hasHighSeverity(reportF)) process.exit(17);
+if (ctx.hasHighSeverity(serviceOnly)) process.exit(18);
+if (ctx.hasHighSeverity([{ severity: 'MEDIUM' }, { severity: 'LOW' }])) process.exit(19);
+
+// 4) PUBLIC detection
+if (!ctx.isPublicEndpoint(authEndpoints, files[0].endpoints[1])) process.exit(20);
+if (ctx.isPublicEndpoint(authEndpoints, files[2].endpoints[0])) process.exit(21);
+if (ctx.isPublicEndpoint(authEndpoints, files[5].endpoints[0])) process.exit(22);
+
+// 5) Card rendering: endpoints replace methods; counts >= 1; red dot only when HIGH/CRITICAL; PUBLIC label
+state.MAP_DIAG.available = true;
+state.MAP_DIAG.findings = findings;
+state.MAP_DIAG.authEndpoints = authEndpoints;
+
+const mainCard = ctx.buildCardInner(files[0]);
+if (!mainCard.includes('node-endpoints') || mainCard.includes('node-methods')) process.exit(23);
+if (!mainCard.includes('data-diag-count="1"') || !mainCard.includes('diag-dot') || !mainCard.includes('공개')) process.exit(24);
+if (!mainCard.includes('data-ep-id="GET:app/main.py:94:health_check"')) process.exit(25);
+
+const svcCard = ctx.buildCardInner(files[4]);
+if (svcCard.includes('node-endpoints') || svcCard.includes('node-methods')) process.exit(26);
+if (!svcCard.includes('data-diag-count="1"') || svcCard.includes('diag-dot')) process.exit(27);
+
+const cleanCard = ctx.buildCardInner(files[5]);
+if (cleanCard.includes('data-diag-count') || cleanCard.includes('diag-dot') || cleanCard.includes('공개')) process.exit(28);
+
+// 6) Popover HTML escapes server strings, shows Korean severity, only shows rule link when ID exists in catalog
+const popHtml = ctx.buildDiagPopoverHtml(
+  'GET /health',
+  [
+    { id: 'DES-001', severity: 'HIGH', file: 'app/main.py', line: 94, title: '<script>xss</script>' },
+    { id: 'UNKNOWN-999', severity: 'LOW', file: 'app/main.py', line: 10, title: '알 수 없는 규칙' },
+  ],
+  new Set(['DES-001']),
+  true
+);
+if (!popHtml.includes('높음') || !popHtml.includes('낮음') || popHtml.includes('>HIGH<')) process.exit(29);
+if (popHtml.includes('<script>xss</script>') || !popHtml.includes('&lt;script&gt;xss&lt;/script&gt;')) process.exit(30);
+if (!popHtml.includes('data-rule-open="DES-001"') || popHtml.includes('data-rule-open="UNKNOWN-999"')) process.exit(31);
+if (!popHtml.includes('data-jump="app/main.py" data-line="94"')) process.exit(32);
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/map.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_load_failure_disables_toggle_and_highlight_priority_in_node(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const escFn = source.slice(source.indexOf('function esc('), source.indexOf('function stripEmoji('));
+const diagSlice = source.slice(source.indexOf('/* map-diag:start */'), source.indexOf('/* map-diag:end */'));
+const hlFn = source.slice(source.indexOf('function applyHighlightState()'), source.indexOf('function applyFilters()'));
+
+function makeClassList(initial = []) {
+  const s = new Set(initial);
+  return {
+    add(...xs) { xs.forEach(x => s.add(x)); },
+    remove(...xs) { xs.forEach(x => s.delete(x)); },
+    contains(x) { return s.has(x); },
+  };
+}
+function makeRow(epCount) {
+  return { dataset: { epCount: String(epCount) }, classList: makeClassList() };
+}
+function makeCard(file, rows = []) {
+  return {
+    dataset: { file },
+    classList: makeClassList(),
+    querySelector() { return null; },
+    querySelectorAll(sel) {
+      if (sel === '.node-ep-row.dim') return rows.filter(r => r.classList.contains('dim'));
+      if (sel === '.node-ep-row') return rows;
+      return [];
+    },
+    appendChild() {},
+  };
+}
+
+const toggleAttrs = {};
+const toggleBtn = {
+  disabled: false,
+  setAttribute(k, v) { toggleAttrs[k] = v; },
+};
+const searchBox = { value: '' };
+const row0 = makeRow(0);
+const row1 = makeRow(1);
+const cardHit = makeCard('app/main.py', [row0, row1]);
+const cardClean = makeCard('app/routers/books.py', [makeRow(0)]);
+
+const ctx = {
+  MODE: 'lane',
+  DATA: {
+    files: [
+      { path: 'app/main.py', in_links: [], out_links: [] },
+      { path: 'app/routers/books.py', in_links: [], out_links: [] },
+    ],
+  },
+  ACTIVE_TRACE: null,
+  SELECTED_FILE: null,
+  SELECTED_ERD_MODEL: null,
+  GLOSSARY_HIGHLIGHT: null,
+  ONLY_CHANGED: false,
+  document: {
+    getElementById(id) {
+      if (id === 'diagOverlayToggle') return toggleBtn;
+      if (id === 'searchBox') return searchBox;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes('.node-card')) return [cardHit, cardClean];
+      return [];
+    },
+  },
+  fetch: async () => ({ ok: false, status: 500, json: async () => ({ error: 'fail' }) }),
+  drawLaneEdges() {},
+  drawCanvasEdges() {},
+  requestAnimationFrame(fn) { fn(); },
+  buildCardInner() { return ''; },
+};
+const state = vm.runInNewContext(escFn + '\n' + diagSlice + '\n' + hlFn + '\n; ({ MAP_DIAG });', ctx);
+
+(async () => {
+  // 1) Failed fetch hides counts and disables toggle
+  state.MAP_DIAG.enabled = true;
+  await ctx.loadMapDiag(true);
+  if (state.MAP_DIAG.available !== false || state.MAP_DIAG.enabled !== false) process.exit(41);
+  if (toggleBtn.disabled !== true || toggleAttrs['aria-pressed'] !== 'false') process.exit(42);
+
+  // 2) With findings + toggle ON, 0-count card and 0-count row get .dim
+  state.MAP_DIAG.available = true;
+  state.MAP_DIAG.findings = [{ id: 'DES-001', severity: 'HIGH', file: 'app/main.py', line: 94, func: 'health_check' }];
+  ctx.toggleDiagOverlay();
+  if (toggleAttrs['aria-pressed'] !== 'true') process.exit(43);
+  if (cardHit.classList.contains('dim') || !cardClean.classList.contains('dim')) process.exit(44);
+  if (!row0.classList.contains('dim') || row1.classList.contains('dim')) process.exit(45);
+
+  // 3) Selection highlight wins over diag toggle and clears row .dim
+  ctx.SELECTED_FILE = 'app/routers/books.py';
+  ctx.applyHighlightState();
+  if (!cardClean.classList.contains('selected') || !cardHit.classList.contains('dim')) process.exit(46);
+  if (row0.classList.contains('dim')) process.exit(47);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/map.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

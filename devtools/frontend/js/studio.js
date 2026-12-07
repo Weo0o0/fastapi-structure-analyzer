@@ -736,7 +736,7 @@ let RULES_QUERY = "";
 let RULES_CAT = "ALL";
 const RULES_EXPANDED = new Set();
 
-function openAudit(tab = "findings") { document.getElementById("auditBg").classList.add("open"); loadAudit(tab); }
+function openAudit(tab = "findings") { document.getElementById("auditBg").classList.add("open"); return loadAudit(tab); }
 function loadAuditTab(tab) {
   AUDIT_TAB = tab;
   document.querySelectorAll("#auditBg .stab[data-atab]").forEach(b => b.classList.toggle("active", b.dataset.atab === tab));
@@ -748,7 +748,7 @@ function loadAuditTab(tab) {
 async function loadAudit(tab = AUDIT_TAB) {
   AUDIT_TAB = tab;
   document.querySelectorAll("#auditBg .stab[data-atab]").forEach(b => b.classList.toggle("active", b.dataset.atab === tab));
-  if (tab === "rules") { loadRules(true); return; }
+  if (tab === "rules") { await loadRules(true); return; }
   const body = document.getElementById("auditBody");
   body.innerHTML = `<div style="text-align:center;padding:36px;color:var(--muted);">정밀 진단 중...</div>`;
   try {
@@ -869,6 +869,41 @@ async function loadRules(force = false) {
     RULES_DATA = { error: "규칙 도감을 불러오지 못했습니다." };
   }
   renderRules();
+}
+
+async function loadRuleIds() {
+  if (RULES_DATA && Array.isArray(RULES_DATA.rules)) {
+    return new Set(RULES_DATA.rules.map((r) => String((r && r.id) || "")));
+  }
+  try {
+    const res = await fetch("/api/rules");
+    const data = await res.json();
+    const rules = data && Array.isArray(data.rules) ? data.rules : [];
+    return new Set(rules.map((r) => String(r.id || "")));
+  } catch (e) {
+    return new Set();
+  }
+}
+
+async function openRuleInCatalog(ruleId) {
+  const id = String(ruleId || "");
+  if (!id) return;
+  await openAudit("rules");
+  if (AUDIT_TAB !== "rules" || !document.getElementById("auditBg").classList.contains("open")) return;
+  if (!RULES_DATA || !Array.isArray(RULES_DATA.rules)) return;
+  if (!RULES_DATA.rules.some((r) => String(r.id || "") === id)) return;
+  RULES_EXPANDED.add(id);
+  renderRules();
+  const heads = typeof document.querySelectorAll === "function"
+    ? document.querySelectorAll("#rulesList [data-rule-toggle]")
+    : [];
+  for (const head of heads) {
+    if (head.dataset.ruleToggle === id) {
+      if (typeof head.scrollIntoView === "function") head.scrollIntoView({ block: "center" });
+      if (typeof head.focus === "function") head.focus();
+      return;
+    }
+  }
 }
 
 function setRulesQuery(v) { RULES_QUERY = String(v || ""); renderRulesList(); }
