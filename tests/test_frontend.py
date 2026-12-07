@@ -1378,5 +1378,191 @@ const state = vm.runInNewContext(escFn + '\n' + diagSlice + '\n' + hlFn + '\n; (
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
 
+class FileEventsUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.map_css = (REPO / "devtools/frontend/css/map.css").read_text(encoding="utf-8")
+        cls.studio_css = (REPO / "devtools/frontend/css/studio.css").read_text(encoding="utf-8")
+        cls.map_js = (REPO / "devtools/frontend/js/map.js").read_text(encoding="utf-8")
+        cls.event_css = "\n".join(
+            re.findall(r"/\* file-events:start \*/(.*?)/\* file-events:end \*/", cls.map_css, re.S)
+        )
+        cls.event_js = "\n".join(
+            re.findall(r"/\* file-events:start \*/(.*?)/\* file-events:end \*/", cls.map_js, re.S)
+        )
+
+    def test_file_events_css_uses_calm_tokens_distinct_borders_and_no_neon(self):
+        self.assertTrue(self.event_css.strip())
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", self.event_css))
+        self.assertIsNone(re.search(r"gradient\(|drop-shadow\(", self.event_css, re.I))
+        self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", self.event_css))
+        # Every box-shadow inside file-events CSS must be 'none' (no neon glow)
+        shadows = re.findall(r"box-shadow\s*:\s*([^;]+);", self.event_css)
+        for sh in shadows:
+            self.assertEqual(sh.strip(), "none")
+
+        for tok in (
+            ".node-card.evt-added",
+            ".node-card.evt-code-added",
+            ".node-card.evt-modified",
+            ".node-card.evt-error",
+            ".node-card.has-file-event",
+            ".node-card.has-file-event.is-event-blink",
+            "@keyframes evtBorderAdded",
+            "@keyframes evtBorderCodeAdded",
+            "@keyframes evtBorderModified",
+            "@keyframes evtBorderError",
+            ".node-event-badge",
+            ".evt-badge-added",
+            ".evt-badge-code-added",
+            ".evt-badge-modified",
+            ".evt-badge-error",
+            ".node-ep-row.is-ep-new",
+            ".file-event-tag",
+            "prefers-reduced-motion: reduce",
+        ):
+            self.assertIn(tok, self.event_css, tok)
+
+        # Studio live runtime error flash also blinks border calmly without glow
+        err_flash = self.studio_css.split(".node-card.live-err-flash", 1)[1].split(".err-flash-badge", 1)[0]
+        self.assertIn("cardErrFlash", err_flash)
+        self.assertIn("outline-color: var(--red)", err_flash)
+        self.assertIn("outline-color: var(--line)", err_flash)
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", err_flash))
+
+    def test_file_events_js_contracts_and_no_inline_handlers(self):
+        self.assertTrue(self.event_js.strip())
+        self.assertIsNone(re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u2460-\u2473]", self.event_js))
+        self.assertNotRegex(self.event_js, r"onclick\s*=")
+        for tok in (
+            "function classifyFileChange(",
+            "function syncFileEventsFromPayload(",
+            "function resolveCardEvent(",
+            "function applyCardEventClasses(",
+            "function syncAllCardEventClasses(",
+            "function acknowledgeFileEvent(",
+            "function replayFileEventBlinks(",
+            "function clearFileEvents(",
+            "data-replay-file-events",
+            "data-clear-file-events",
+        ):
+            self.assertIn(tok, self.map_js, tok)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_file_events_classification_and_blink_lifecycle_in_node(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const escFn = source.slice(source.indexOf('function esc('), source.indexOf('function stripEmoji('));
+const eventSlice = source.slice(source.indexOf('/* file-events:start */'), source.indexOf('/* file-events:end */'));
+const diagSlice = source.slice(source.indexOf('/* map-diag:start */'), source.indexOf('/* map-diag:end */'));
+const cardFn = source.slice(source.indexOf('function buildCardInner('), source.indexOf('function renderSubbarBadges('));
+
+function makeClassList() {
+  const s = new Set();
+  return {
+    add(...xs) { xs.forEach(x => s.add(x)); },
+    remove(...xs) { xs.forEach(x => s.delete(x)); },
+    contains(x) { return s.has(x); },
+  };
+}
+
+const store = {};
+const ctx = {
+  DATA: null,
+  SNAPSHOT: null,
+  sessionStorage: {
+    getItem(k) { return k in store ? store[k] : null; },
+    setItem(k, v) { store[k] = String(v); },
+    removeItem(k) { delete store[k]; },
+  },
+  document: { getElementById() { return null; }, querySelectorAll() { return []; } },
+  iconForFile() { return '<svg></svg>'; },
+  getFileDiff() { return { status: 'same', label: '', delta: '' }; },
+  visibleFiles() { return ctx.DATA ? ctx.DATA.files : []; },
+  renderAll() {},
+  showToast() {},
+  setTimeout: () => 1,
+  clearTimeout: () => {},
+};
+vm.runInNewContext(escFn + '\n' + eventSlice + '\n' + diagSlice + '\n' + cardFn, ctx);
+
+const t0 = 100000;
+const basePayload = {
+  root_path: '/proj',
+  files: [
+    { path: 'main.py', name: 'main.py', dir: '.', lines: 20, content_hash: 'h1', mtime: 1000, mtime_tier: 'old', endpoints: [] },
+    {
+      path: 'app/routers/books.py', name: 'books.py', dir: 'app/routers', lines: 40, content_hash: 'h2', mtime: 1000, mtime_tier: 'old',
+      endpoints: [{ id: 'GET:app/routers/books.py:10:list_books', method: 'GET', full_path: '/books', func_name: 'list_books' }],
+    },
+    { path: 'app/config.py', name: 'config.py', dir: 'app', lines: 12, content_hash: 'h3', mtime: 1000, mtime_tier: 'old', endpoints: [] },
+  ],
+};
+
+// 1) Initial uniform scan sets baseline with 0 false events
+const batch0 = ctx.syncFileEventsFromPayload(basePayload, t0);
+ctx.DATA = basePayload;
+if (batch0.length !== 0) process.exit(11);
+if (ctx.resolveCardEvent(basePayload.files[0], t0) !== null) process.exit(12);
+
+// 2) Next scan: new file + new API/code in books.py + in-place modification in config.py + syntax error file
+const t1 = t0 + 2000;
+const nextPayload = {
+  root_path: '/proj',
+  files: [
+    basePayload.files[0],
+    {
+      path: 'app/routers/books.py', name: 'books.py', dir: 'app/routers', lines: 52, content_hash: 'h2_new', mtime: 1002, mtime_tier: 'just',
+      endpoints: [
+        { id: 'GET:app/routers/books.py:12:list_books', method: 'GET', full_path: '/books', func_name: 'list_books' },
+        { id: 'POST:app/routers/books.py:28:create_book', method: 'POST', full_path: '/books', func_name: 'create_book' },
+      ],
+    },
+    { path: 'app/config.py', name: 'config.py', dir: 'app', lines: 12, content_hash: 'h3_mod', mtime: 1002, mtime_tier: 'just', endpoints: [] },
+    { path: 'app/routers/reviews.py', name: 'reviews.py', dir: 'app/routers', lines: 25, content_hash: 'h4', mtime: 1002, mtime_tier: 'just', endpoints: [] },
+    { path: 'app/broken.py', name: 'broken.py', dir: 'app', lines: 8, content_hash: 'h5', mtime: 1002, mtime_tier: 'just', syntax_error: '3번 줄 문법 오류', endpoints: [] },
+  ],
+};
+const batch1 = ctx.syncFileEventsFromPayload(nextPayload, t1);
+ctx.DATA = nextPayload;
+if (batch1.length !== 4) process.exit(13);
+
+const evBooks = ctx.resolveCardEvent(nextPayload.files[1], t1 + 100);
+if (!evBooks || evBooks.kind !== 'code-added' || evBooks.label !== 'API +1' || !evBooks.blinking) process.exit(14);
+
+const evCfg = ctx.resolveCardEvent(nextPayload.files[2], t1 + 100);
+if (!evCfg || evCfg.kind !== 'modified' || evCfg.label !== '코드 수정' || !evCfg.blinking) process.exit(15);
+
+const evNew = ctx.resolveCardEvent(nextPayload.files[3], t1 + 100);
+if (!evNew || evNew.kind !== 'added' || evNew.label !== '새 파일' || !evNew.blinking) process.exit(16);
+
+const evErr = ctx.resolveCardEvent(nextPayload.files[4], t1 + 100);
+if (!evErr || evErr.kind !== 'error' || evErr.label !== '문법 오류' || !evErr.blinking) process.exit(17);
+
+// 3) Card HTML includes event badge and marks only the newly added endpoint row
+const booksHtml = ctx.buildCardInner(nextPayload.files[1]);
+if (!booksHtml.includes('evt-badge-code-added') || !booksHtml.includes('API +1')) process.exit(18);
+if (!booksHtml.includes('is-ep-new') || !booksHtml.includes('node-ep-added')) process.exit(19);
+
+// 4) Blinking expires after 18s while colored border state remains
+const cardEl = { dataset: { file: 'app/routers/reviews.py' }, classList: makeClassList() };
+ctx.applyCardEventClasses(cardEl, nextPayload.files[3], t1 + 500);
+if (!cardEl.classList.contains('evt-added') || !cardEl.classList.contains('is-event-blink')) process.exit(20);
+
+ctx.applyCardEventClasses(cardEl, nextPayload.files[3], t1 + 25000);
+if (!cardEl.classList.contains('evt-added') || cardEl.classList.contains('is-event-blink')) process.exit(21);
+
+// 5) Acknowledge stops blink immediately; clear removes all events
+ctx.acknowledgeFileEvent('app/routers/books.py');
+if (ctx.resolveCardEvent(nextPayload.files[1], t1 + 500).blinking !== false) process.exit(22);
+
+ctx.clearFileEvents(false);
+if (ctx.resolveCardEvent(nextPayload.files[1], t1 + 500) !== null) process.exit(23);
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/map.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

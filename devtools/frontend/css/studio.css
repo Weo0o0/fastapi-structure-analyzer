@@ -10,9 +10,13 @@
   /* 실시간 에러 점멸 */
   .node-card.live-err-flash {
     border-color: transparent !important; border-width: 1px !important;
-    outline: 2px solid var(--red); outline-offset: -2px; animation: none;
+    outline: 2px solid var(--red); outline-offset: -2px;
+    animation: cardErrFlash 0.95s ease-in-out infinite;
   }
-  @keyframes cardErrFlash { 0%, 100% { box-shadow: none; } }
+  @keyframes cardErrFlash {
+    0%, 100% { outline-color: var(--red); box-shadow: none; }
+    50% { outline-color: var(--line); box-shadow: none; }
+  }
   .err-flash-badge {
     position: absolute; top: -8px; left: -4px; z-index: 12;
     background: var(--red); color: var(--text); font-size: var(--fs-meta); font-weight: 600;

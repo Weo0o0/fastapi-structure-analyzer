@@ -115,7 +115,8 @@ function saveSnapshot() {
   });
   SNAPSHOT = { savedAt: timeStr, files: filesMap };
   try { localStorage.setItem(keyPrefix() + "::snapshot", JSON.stringify(SNAPSHOT)); } catch {}
-  renderAll();
+  if (typeof clearFileEvents === "function") clearFileEvents(false);
+  else renderAll();
   showToast(` 기준점 저장 완료 (${timeStr})! 앞으로 추가·수정되는 파일에 배지가 표시됩니다.`);
 }
 
@@ -143,17 +144,423 @@ function getFileDiff(f) {
   return { status: "same", label: "", delta: "" };
 }
 
+function hasFileChanged(f) {
+  if (!f) return false;
+  if (typeof resolveCardEvent === "function" && resolveCardEvent(f)) return true;
+  return getFileDiff(f).status !== "same";
+}
+
 function toggleOnlyChanged() {
   ONLY_CHANGED = !ONLY_CHANGED;
   document.getElementById("btnChanged").classList.toggle("btn-fire", ONLY_CHANGED);
   applyHighlightState();
   if (ONLY_CHANGED) {
-    const changedCnt = visibleFiles().filter(f => getFileDiff(f).status !== "same").length;
+    const changedCnt = visibleFiles().filter(hasFileChanged).length;
     showToast(SNAPSHOT
       ? ` 기준점(${SNAPSHOT.savedAt}) 이후 변경된 파일 ${changedCnt}개만 강조합니다.`
-      : ` 오늘 수정된 파일 ${changedCnt}개만 강조합니다.`);
+      : ` 변경·이벤트가 감지된 파일 ${changedCnt}개만 강조합니다.`);
   }
 }
+
+/* file-events:start */
+const FILE_EVENT_BLINK_MS = 18000;
+const FILE_EVENT_META = {
+  added: { title: "새 파일" },
+  "code-added": { title: "코드 추가" },
+  modified: { title: "코드 수정" },
+  error: { title: "문법 오류" },
+};
+let SCAN_BASELINE = null;
+let SCAN_BASELINE_ROOT = "";
+let FILE_EVENTS = {};
+let LAST_DETECTED_BATCH = [];
+let FILE_EVENT_TIMER = null;
+
+function endpointSignatureKey(ep) {
+  if (!ep) return "";
+  return `${ep.method || ""} ${ep.full_path || ep.raw_path || ep.func_name || ""}`.trim();
+}
+
+function buildFileSignature(f) {
+  return {
+    hash: String((f && f.content_hash) || ""),
+    lines: Number(f && f.lines) || 0,
+    endpoints: ((f && f.endpoints) || []).map(endpointSignatureKey).filter(Boolean),
+    functions: ((f && f.functions) || []).map(fn => String((fn && fn.name) || "")).filter(Boolean),
+    models: ((f && f.models) || []).map(m => String((m && m.name) || "")).filter(Boolean),
+    schemas: ((f && f.schemas) || []).map(s => String((s && s.name) || "")).filter(Boolean),
+    classes: ((f && f.classes) || []).map(c => String((c && c.name) || "")).filter(Boolean),
+    syntax_error: Boolean(f && f.syntax_error),
+  };
+}
+
+function classifyFileChange(prevSig, f, existingEvent = null, now = Date.now()) {
+  if (!prevSig) {
+    if (f && f.syntax_error) {
+      return {
+        kind: "error",
+        label: "문법 오류",
+        tooltip: String(f.syntax_error),
+        blinkUntil: now + FILE_EVENT_BLINK_MS * 2,
+        acknowledged: false,
+        addedEpKeys: [],
+      };
+    }
+    const lines = Number(f && f.lines) || 0;
+    return {
+      kind: "added",
+      label: "새 파일",
+      tooltip: lines > 0 ? `새 파일 추가 (+${lines}줄)` : "새 파일 추가",
+      blinkUntil: now + FILE_EVENT_BLINK_MS,
+      acknowledged: false,
+      addedEpKeys: ((f && f.endpoints) || []).map(endpointSignatureKey).filter(Boolean),
+    };
+  }
+
+  if (f && f.syntax_error) {
+    return {
+      kind: "error",
+      label: "문법 오류",
+      tooltip: String(f.syntax_error),
+      blinkUntil: now + FILE_EVENT_BLINK_MS * 2,
+      acknowledged: false,
+      addedEpKeys: [],
+    };
+  }
+
+  if (existingEvent && existingEvent.kind === "added" && !existingEvent.acknowledged) {
+    const lines = Number(f && f.lines) || 0;
+    return {
+      kind: "added",
+      label: "새 파일",
+      tooltip: lines > 0 ? `새 파일 추가 (+${lines}줄)` : "새 파일 추가",
+      blinkUntil: now + FILE_EVENT_BLINK_MS,
+      acknowledged: false,
+      addedEpKeys: ((f && f.endpoints) || []).map(endpointSignatureKey).filter(Boolean),
+    };
+  }
+
+  const prevEps = new Set(prevSig.endpoints || []);
+  const prevFns = new Set(prevSig.functions || []);
+  const prevModels = new Set(prevSig.models || []);
+  const prevSchemas = new Set(prevSig.schemas || []);
+
+  const curEps = ((f && f.endpoints) || []).map(endpointSignatureKey).filter(Boolean);
+  const addedEpKeys = curEps.filter(k => !prevEps.has(k));
+  const addedFnCnt = ((f && f.functions) || []).filter(fn => fn && fn.name && !prevFns.has(fn.name)).length;
+  const addedModelCnt = ((f && f.models) || []).filter(m => m && m.name && !prevModels.has(m.name)).length;
+  const addedSchemaCnt = ((f && f.schemas) || []).filter(s => s && s.name && !prevSchemas.has(s.name)).length;
+  const lineDelta = (Number(f && f.lines) || 0) - (Number(prevSig.lines) || 0);
+
+  if (addedEpKeys.length > 0 || addedModelCnt > 0 || addedSchemaCnt > 0 || addedFnCnt > 0 || lineDelta > 0) {
+    let label = lineDelta > 0 ? `코드 +${lineDelta}줄` : "코드 추가";
+    const details = [];
+    if (addedEpKeys.length) { label = `API +${addedEpKeys.length}`; details.push(`API +${addedEpKeys.length}`); }
+    else if (addedModelCnt) { label = `모델 +${addedModelCnt}`; }
+    else if (addedSchemaCnt) { label = `스키마 +${addedSchemaCnt}`; }
+    else if (addedFnCnt) { label = `함수 +${addedFnCnt}`; }
+    if (addedModelCnt) details.push(`모델 +${addedModelCnt}`);
+    if (addedSchemaCnt) details.push(`스키마 +${addedSchemaCnt}`);
+    if (addedFnCnt) details.push(`함수 +${addedFnCnt}`);
+    if (lineDelta > 0) details.push(`+${lineDelta}줄`);
+    return {
+      kind: "code-added",
+      label,
+      tooltip: `새 코드 추가 (${details.join(" · ") || label})`,
+      blinkUntil: now + FILE_EVENT_BLINK_MS,
+      acknowledged: false,
+      addedEpKeys,
+    };
+  }
+
+  const modLabel = lineDelta < 0 ? `수정 ${lineDelta}줄` : "코드 수정";
+  return {
+    kind: "modified",
+    label: modLabel,
+    tooltip: lineDelta < 0 ? `코드 수정 (${lineDelta}줄)` : "기존 코드 수정",
+    blinkUntil: now + FILE_EVENT_BLINK_MS,
+    acknowledged: false,
+    addedEpKeys: [],
+  };
+}
+
+function fileEventStorageKey(rootPath, suffix) {
+  const root = rootPath || SCAN_BASELINE_ROOT || (DATA ? DATA.root_path : "default");
+  return `codemap_v3::${root}::${suffix}`;
+}
+
+function loadFileEventSession(rootPath) {
+  const root = rootPath || "default";
+  if (SCAN_BASELINE !== null && SCAN_BASELINE_ROOT === root) return;
+  SCAN_BASELINE = null;
+  FILE_EVENTS = {};
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    const rawBase = sessionStorage.getItem(fileEventStorageKey(root, "scan_baseline"));
+    if (rawBase) {
+      const parsed = JSON.parse(rawBase);
+      if (parsed && typeof parsed === "object") SCAN_BASELINE = parsed;
+    }
+    const rawEv = sessionStorage.getItem(fileEventStorageKey(root, "file_events"));
+    if (rawEv) {
+      const parsedEv = JSON.parse(rawEv);
+      if (parsedEv && typeof parsedEv === "object") FILE_EVENTS = parsedEv;
+    }
+  } catch {
+    SCAN_BASELINE = null;
+    FILE_EVENTS = {};
+  }
+}
+
+function saveFileEventSession(rootPath) {
+  if (typeof sessionStorage === "undefined") return;
+  const root = rootPath || SCAN_BASELINE_ROOT || (DATA ? DATA.root_path : "default");
+  try {
+    if (SCAN_BASELINE) sessionStorage.setItem(fileEventStorageKey(root, "scan_baseline"), JSON.stringify(SCAN_BASELINE));
+    sessionStorage.setItem(fileEventStorageKey(root, "file_events"), JSON.stringify(FILE_EVENTS));
+  } catch {}
+}
+
+function syncFileEventsFromPayload(payload, now = Date.now()) {
+  if (!payload || !Array.isArray(payload.files)) return [];
+  const rootPath = payload.root_path || "default";
+  const files = payload.files;
+  loadFileEventSession(rootPath);
+
+  LAST_DETECTED_BATCH = [];
+  const nextBaseline = {};
+  const presentPaths = new Set();
+
+  if (SCAN_BASELINE && typeof SCAN_BASELINE === "object") {
+    files.forEach(f => {
+      if (!f || !f.path) return;
+      presentPaths.add(f.path);
+      const sig = buildFileSignature(f);
+      nextBaseline[f.path] = sig;
+      const prev = SCAN_BASELINE[f.path];
+      if (!prev) {
+        const ev = classifyFileChange(null, f, null, now);
+        FILE_EVENTS[f.path] = ev;
+        LAST_DETECTED_BATCH.push({ path: f.path, name: f.name || f.path, ...ev });
+      } else if (prev.hash !== sig.hash || Boolean(prev.syntax_error) !== sig.syntax_error) {
+        const ev = classifyFileChange(prev, f, FILE_EVENTS[f.path], now);
+        FILE_EVENTS[f.path] = ev;
+        LAST_DETECTED_BATCH.push({ path: f.path, name: f.name || f.path, ...ev });
+      } else if (f.syntax_error && !FILE_EVENTS[f.path]) {
+        FILE_EVENTS[f.path] = classifyFileChange(prev, f, null, now);
+      } else if (!f.syntax_error && FILE_EVENTS[f.path] && FILE_EVENTS[f.path].kind === "error") {
+        delete FILE_EVENTS[f.path];
+      }
+    });
+    Object.keys(FILE_EVENTS).forEach(fp => {
+      if (!presentPaths.has(fp)) delete FILE_EVENTS[fp];
+    });
+  } else {
+    const mtimes = files.map(f => Number(f && f.mtime) || 0).filter(n => n > 0);
+    const hasMtimeSpread = mtimes.length > 1 && (Math.max(...mtimes) - Math.min(...mtimes) > 120);
+    files.forEach(f => {
+      if (!f || !f.path) return;
+      const sig = buildFileSignature(f);
+      nextBaseline[f.path] = sig;
+      if (f.syntax_error) {
+        FILE_EVENTS[f.path] = classifyFileChange(sig, f, null, now);
+      } else if (hasMtimeSpread && f.mtime_tier === "just" && !(SNAPSHOT && SNAPSHOT.files)) {
+        FILE_EVENTS[f.path] = {
+          kind: "modified",
+          label: "방금 변경",
+          tooltip: `최근 변경됨 (${f.mtime_label || "방금"})`,
+          blinkUntil: now + FILE_EVENT_BLINK_MS,
+          acknowledged: false,
+          addedEpKeys: [],
+        };
+      }
+    });
+  }
+
+  SCAN_BASELINE = nextBaseline;
+  SCAN_BASELINE_ROOT = rootPath;
+  saveFileEventSession(rootPath);
+  scheduleEventBlinkExpiry();
+  return LAST_DETECTED_BATCH;
+}
+
+function resolveCardEvent(f, now = Date.now()) {
+  if (!f || !f.path) return null;
+  if (f.syntax_error) {
+    const liveErr = FILE_EVENTS[f.path];
+    const blinking = liveErr ? !liveErr.acknowledged : true;
+    return {
+      kind: "error",
+      label: "문법 오류",
+      tooltip: String(f.syntax_error),
+      blinking,
+      addedEpKeys: new Set(),
+    };
+  }
+  const ev = FILE_EVENTS[f.path];
+  if (ev && FILE_EVENT_META[ev.kind]) {
+    return {
+      kind: ev.kind,
+      label: ev.label || FILE_EVENT_META[ev.kind].title,
+      tooltip: ev.tooltip || ev.label || FILE_EVENT_META[ev.kind].title,
+      blinking: !ev.acknowledged && Number(ev.blinkUntil) > now,
+      addedEpKeys: new Set(Array.isArray(ev.addedEpKeys) ? ev.addedEpKeys : []),
+    };
+  }
+  if (SNAPSHOT && SNAPSHOT.files) {
+    const prev = SNAPSHOT.files[f.path];
+    if (!prev) {
+      return {
+        kind: "added",
+        label: "새 파일",
+        tooltip: `기준점(${SNAPSHOT.savedAt}) 이후 추가된 파일`,
+        blinking: false,
+        addedEpKeys: new Set(),
+      };
+    }
+    if (prev.hash !== f.content_hash) {
+      const dl = (Number(f.lines) || 0) - (Number(prev.lines) || 0);
+      if (dl > 0) {
+        return {
+          kind: "code-added",
+          label: `코드 +${dl}줄`,
+          tooltip: `기준점(${SNAPSHOT.savedAt}) 이후 ${dl}줄 추가`,
+          blinking: false,
+          addedEpKeys: new Set(),
+        };
+      }
+      return {
+        kind: "modified",
+        label: dl < 0 ? `수정 ${dl}줄` : "코드 수정",
+        tooltip: `기준점(${SNAPSHOT.savedAt}) 이후 수정됨`,
+        blinking: false,
+        addedEpKeys: new Set(),
+      };
+    }
+  }
+  return null;
+}
+
+function applyCardEventClasses(el, f, now = Date.now()) {
+  if (!el || !el.classList) return;
+  el.classList.remove("has-file-event", "is-event-blink", "evt-added", "evt-code-added", "evt-modified", "evt-error");
+  if (el.dataset) delete el.dataset.fileEvent;
+  const ev = f ? resolveCardEvent(f, now) : null;
+  if (!ev) return;
+  el.classList.add("has-file-event", `evt-${ev.kind}`);
+  if (el.dataset) el.dataset.fileEvent = ev.kind;
+  if (ev.blinking) el.classList.add("is-event-blink");
+}
+
+function syncAllCardEventClasses(now = Date.now()) {
+  if (!DATA || !Array.isArray(DATA.files) || typeof document === "undefined") return;
+  const byPath = new Map(DATA.files.map(f => [f.path, f]));
+  document.querySelectorAll(".node-card, .erd-card").forEach(el => {
+    const fp = el.dataset ? el.dataset.file : "";
+    applyCardEventClasses(el, byPath.get(fp), now);
+  });
+}
+
+function scheduleEventBlinkExpiry() {
+  if (FILE_EVENT_TIMER) {
+    clearTimeout(FILE_EVENT_TIMER);
+    FILE_EVENT_TIMER = null;
+  }
+  const now = Date.now();
+  let minUntil = Infinity;
+  Object.values(FILE_EVENTS).forEach(ev => {
+    if (ev && !ev.acknowledged && Number(ev.blinkUntil) > now) {
+      minUntil = Math.min(minUntil, Number(ev.blinkUntil));
+    }
+  });
+  if (Number.isFinite(minUntil)) {
+    const delay = Math.max(80, minUntil - now + 40);
+    FILE_EVENT_TIMER = setTimeout(() => {
+      FILE_EVENT_TIMER = null;
+      syncAllCardEventClasses();
+      scheduleEventBlinkExpiry();
+    }, delay);
+  }
+}
+
+function acknowledgeFileEvent(filePath) {
+  if (!filePath || !FILE_EVENTS[filePath]) return;
+  if (!FILE_EVENTS[filePath].acknowledged) {
+    FILE_EVENTS[filePath].acknowledged = true;
+    FILE_EVENTS[filePath].blinkUntil = 0;
+    saveFileEventSession(SCAN_BASELINE_ROOT);
+  }
+}
+
+function replayFileEventBlinks(now = Date.now()) {
+  if (!DATA) return;
+  visibleFiles().forEach(f => {
+    const cur = FILE_EVENTS[f.path];
+    if (cur) {
+      cur.acknowledged = false;
+      cur.blinkUntil = now + FILE_EVENT_BLINK_MS;
+    } else {
+      const snapEv = resolveCardEvent(f, now);
+      if (snapEv) {
+        FILE_EVENTS[f.path] = {
+          kind: snapEv.kind,
+          label: snapEv.label,
+          tooltip: snapEv.tooltip,
+          blinkUntil: now + FILE_EVENT_BLINK_MS,
+          acknowledged: false,
+          addedEpKeys: [],
+        };
+      }
+    }
+  });
+  saveFileEventSession(SCAN_BASELINE_ROOT);
+  syncAllCardEventClasses(now);
+  scheduleEventBlinkExpiry();
+}
+
+function clearFileEvents(notify = false) {
+  FILE_EVENTS = {};
+  LAST_DETECTED_BATCH = [];
+  if (FILE_EVENT_TIMER) {
+    clearTimeout(FILE_EVENT_TIMER);
+    FILE_EVENT_TIMER = null;
+  }
+  saveFileEventSession(SCAN_BASELINE_ROOT);
+  renderAll();
+  if (notify) showToast("파일 이벤트 강조 표시를 초기화했습니다.");
+}
+
+function formatDetectedEventsToast() {
+  if (!LAST_DETECTED_BATCH.length) return "";
+  const preview = LAST_DETECTED_BATCH.slice(0, 2).map(it => `${it.name} (${it.label})`).join(", ");
+  const more = LAST_DETECTED_BATCH.length > 2 ? ` 외 ${LAST_DETECTED_BATCH.length - 2}개` : "";
+  return `변경 감지 · ${preview}${more}`;
+}
+
+function buildEventSummaryBadgeHtml(now = Date.now()) {
+  if (!DATA) return "";
+  const counts = { added: 0, "code-added": 0, modified: 0, error: 0 };
+  let total = 0;
+  visibleFiles().forEach(f => {
+    const ev = resolveCardEvent(f, now);
+    if (ev && counts[ev.kind] != null) {
+      counts[ev.kind]++;
+      total++;
+    }
+  });
+  if (!total) return "";
+  const items = [];
+  if (counts.added) items.push(`<span class="fe-item"><span class="fe-swatch fe-added" aria-hidden="true"></span>새 파일 <b>${counts.added}</b></span>`);
+  if (counts["code-added"]) items.push(`<span class="fe-item"><span class="fe-swatch fe-code-added" aria-hidden="true"></span>코드 추가 <b>${counts["code-added"]}</b></span>`);
+  if (counts.modified) items.push(`<span class="fe-item"><span class="fe-swatch fe-modified" aria-hidden="true"></span>코드 수정 <b>${counts.modified}</b></span>`);
+  if (counts.error) items.push(`<span class="fe-item"><span class="fe-swatch fe-error" aria-hidden="true"></span>오류 <b>${counts.error}</b></span>`);
+  const hasSessionEvents = Object.keys(FILE_EVENTS).length > 0;
+  return `<span class="file-event-tag" data-file-event-bar="1">${items.join("")}` +
+    `<button type="button" class="fe-action-btn" data-replay-file-events="1" title="이벤트가 발생한 파일 위젯 테두리를 다시 점멸합니다">점멸</button>` +
+    (hasSessionEvents ? `<button type="button" class="fe-action-btn" data-clear-file-events="1" title="이벤트 테두리 강조를 지웁니다">확인</button>` : "") +
+    `</span>`;
+}
+/* file-events:end */
 
 /* ------------------ 데이터 로드 & 실시간 폴링 ------------------ */
 function visibleFiles() {
@@ -340,6 +747,7 @@ async function loadMap(manual = false) {
     setLiveStatus("connected", "정상 연결 · 2초마다 파일 변경 감시");
     CODE_CACHE = {};
     loadLocalState();
+    if (typeof syncFileEventsFromPayload === "function") syncFileEventsFromPayload(payload);
     ensureCanvasPositions(visibleFiles());
     ensureErdPositions(DATA.models || []);
     populateApiSelect();
@@ -402,7 +810,8 @@ async function pollChanges() {
     if (LAST_FP && st.fingerprint !== LAST_FP) {
       LAST_FP = st.fingerprint;
       await loadMap(false);
-      showToast(" 파일 변경 감지! 지도가 자동 업데이트되었습니다.");
+      const evToast = typeof formatDetectedEventsToast === "function" ? formatDetectedEventsToast() : "";
+      showToast(evToast || " 파일 변경 감지! 지도가 자동 업데이트되었습니다.");
     } else if (!LAST_FP) {
       LAST_FP = st.fingerprint;
       if (wasDown && !DATA) await loadMap(false);
@@ -740,7 +1149,10 @@ async function openDiagPopover(anchorBtn) {
 
 function buildCardInner(f) {
   const dir = f.dir === "." ? "/" : f.dir;
-  const metaExtra = getFileDiff(f).status === "new" ? " · 새 파일" : (getFileDiff(f).status === "mod" ? " · 수정됨" : "");
+  const ev = typeof resolveCardEvent === "function" ? resolveCardEvent(f) : null;
+  const diffStatus = getFileDiff(f).status;
+  const metaExtra = ev ? "" : (diffStatus === "new" ? " · 새 파일" : (diffStatus === "mod" ? " · 수정됨" : ""));
+  const evBadge = ev ? `<span class="node-event-badge evt-badge-${esc(ev.kind)}" title="${esc(ev.tooltip || ev.label)}">${esc(ev.label)}</span>` : "";
   const fileFindings = MAP_DIAG.available ? findingsForFile(MAP_DIAG.findings, f.path) : [];
   const fileBtn = renderDiagCountBtn(fileFindings.length, hasHighSeverity(fileFindings), `data-file="${esc(f.path)}"`, f.name);
   const endpoints = Array.isArray(f.endpoints) ? f.endpoints : [];
@@ -749,21 +1161,27 @@ function buildCardInner(f) {
     const epCount = epFindings.length;
     const isPub = MAP_DIAG.authEndpoints.length ? isPublicEndpoint(MAP_DIAG.authEndpoints, ep) : false;
     const pubHtml = isPub ? `<span class="node-ep-public">공개</span>` : "";
+    const epSig = `${ep.method || ""} ${ep.full_path || ep.raw_path || ep.func_name || ""}`.trim();
+    const isNewEp = Boolean(ev && ev.kind === "code-added" && ev.addedEpKeys && ev.addedEpKeys.has(epSig));
+    const newEpHtml = isNewEp ? `<span class="node-ep-added">추가</span>` : "";
     const epLabel = `${ep.method || ""} ${ep.full_path || ep.raw_path || ep.func_name || ""}`.trim();
     const epBtn = renderDiagCountBtn(epCount, hasHighSeverity(epFindings), `data-ep-id="${esc(ep.id)}"`, epLabel);
-    return `<div class="node-ep-row" data-ep-id="${esc(ep.id)}" data-ep-count="${epCount}">` +
+    return `<div class="node-ep-row${isNewEp ? " is-ep-new" : ""}" data-ep-id="${esc(ep.id)}" data-ep-count="${epCount}">` +
       `<span class="node-method node-ep-method mono">${esc(ep.method || "")}</span>` +
       `<span class="node-ep-path mono">${esc(ep.full_path || ep.raw_path || "/")}</span>` +
-      pubHtml + epBtn +
+      newEpHtml + pubHtml + epBtn +
       `</div>`;
   }).join("")}</div>` : "";
+  const dirRowHtml = evBadge
+    ? `<div class="node-dir has-event-badge"><span>${esc(dir)} · ${f.lines}줄</span>${evBadge}</div>`
+    : `<div class="node-dir">${esc(dir)} · ${f.lines}줄${metaExtra}</div>`;
   return `
     <div class="node-title-row">
       ${iconForFile(f)}
       <span class="node-name">${esc(f.name)}</span>
       ${fileBtn}
     </div>
-    <div class="node-dir">${esc(dir)} · ${f.lines}줄${metaExtra}</div>
+    ${dirRowHtml}
     ${endpointsHtml}
   `;
 }
@@ -772,6 +1190,10 @@ function renderSubbarBadges() {
   const snapWrap = document.getElementById("snapBadgeWrap");
   if (!snapWrap) return;
   const parts = [];
+  if (typeof buildEventSummaryBadgeHtml === "function") {
+    const evBar = buildEventSummaryBadgeHtml();
+    if (evBar) parts.push(evBar);
+  }
   if (SNAPSHOT) {
     parts.push(`<span class="snap-tag">${esc(SNAPSHOT.savedAt)} 기준 <a style="color:var(--muted);cursor:pointer;margin-left:4px;text-decoration:none;" onclick="clearSnapshot()" title="기준점 지우기">지우기</a></span>`);
   }
@@ -786,7 +1208,7 @@ function renderAll() {
   const s = DATA.stats;
   document.getElementById("projTitle").textContent = DATA.project_name;
 
-  const changedCount = visibleFiles().filter(f => getFileDiff(f).status !== "same").length;
+  const changedCount = visibleFiles().filter(f => (typeof hasFileChanged === "function" ? hasFileChanged(f) : getFileDiff(f).status !== "same")).length;
   const bits = [`파일 ${s.files}`, `API ${s.endpoints}`, `모델 ${s.models}`, `스키마 ${s.schemas}`, `연결 ${s.edges}`];
   if (changedCount) bits.push(`변경 ${changedCount}`);
   document.getElementById("subStats").innerHTML = `<span>${bits.join(" · ")}</span>`;
@@ -1090,6 +1512,7 @@ function renderSvgEdges(svg, boxes) {
 /* ------------------ 선택 / 검색 / 변경 필터 강조 ------------------ */
 function applyHighlightState() {
   if (!DATA) return;
+  if (typeof syncAllCardEventClasses === "function") syncAllCardEventClasses();
   const q = document.getElementById("searchBox").value.trim().toLowerCase();
 
   if (MODE === "erd") {
@@ -1106,10 +1529,11 @@ function applyHighlightState() {
       const mid = c.dataset.modelId;
       const mObj = (DATA.models || []).find(x => x.id === mid);
       const fObj = DATA.files.find(x => x.path === c.dataset.file);
+      const isChanged = fObj ? (typeof hasFileChanged === "function" ? hasFileChanged(fObj) : getFileDiff(fObj).status !== "same") : false;
       if (SELECTED_ERD_MODEL) {
         if (mid === SELECTED_ERD_MODEL) c.classList.add("selected");
         else if (!neighbors.has(mid)) c.classList.add("dim");
-      } else if (ONLY_CHANGED && fObj && getFileDiff(fObj).status === "same") c.classList.add("dim");
+      } else if (ONLY_CHANGED && fObj && !isChanged) c.classList.add("dim");
       else if (q && mObj && !JSON.stringify(mObj).toLowerCase().includes(q)) c.classList.add("dim");
     });
     drawErdEdges();
@@ -1159,7 +1583,8 @@ function applyHighlightState() {
   } else if (ONLY_CHANGED || q) {
     cards.forEach(c => {
       const fObj = DATA.files.find(f => f.path === c.dataset.file);
-      const passChanged = !ONLY_CHANGED || (fObj && getFileDiff(fObj).status !== "same");
+      const isChanged = fObj ? (typeof hasFileChanged === "function" ? hasFileChanged(fObj) : getFileDiff(fObj).status !== "same") : false;
+      const passChanged = !ONLY_CHANGED || isChanged;
       const passSearch = !q || (fObj && JSON.stringify(fObj).toLowerCase().includes(q));
       c.classList.add((passChanged && passSearch) ? "connected" : "dim");
     });
@@ -1185,9 +1610,11 @@ function applyFilters() { applyHighlightState(); }
 /* ------------------ 우측 상세 패널 (3탭: 기능·연결 / 코드·주석 / 원리·의도) ------------------ */
 function selectFile(filePath, focusLine = 0) {
   if (typeof closeDiagPopover === "function") closeDiagPopover(false);
+  if (typeof acknowledgeFileEvent === "function") acknowledgeFileEvent(filePath);
   SELECTED_FILE = filePath;
   document.getElementById("drawer").classList.remove("closed");
   renderDrawer(focusLine);
+  renderSubbarBadges();
   applyHighlightState();
   setTimeout(() => { if (MODE === "lane") drawLaneEdges(); }, 220);
 }
@@ -2237,6 +2664,18 @@ document.addEventListener("click", (e) => {
   if (typeof isDiagPopoverOpen === "function" && isDiagPopoverOpen()) {
     const pop = document.getElementById("diagPopover");
     if (pop && !pop.contains(e.target)) closeDiagPopover(false);
+  }
+  const clearEvBtn = e.target.closest && e.target.closest("[data-clear-file-events]");
+  if (clearEvBtn) {
+    e.stopPropagation();
+    if (typeof clearFileEvents === "function") clearFileEvents(true);
+    return;
+  }
+  const replayEvBtn = e.target.closest && e.target.closest("[data-replay-file-events]");
+  if (replayEvBtn) {
+    e.stopPropagation();
+    if (typeof replayFileEventBlinks === "function") replayFileEventBlinks();
+    return;
   }
   const retryBtn = e.target.closest && e.target.closest("[data-map-retry]");
   if (retryBtn) {
