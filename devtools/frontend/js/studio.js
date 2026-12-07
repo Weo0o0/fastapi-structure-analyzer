@@ -892,6 +892,12 @@ async function openRuleInCatalog(ruleId) {
   if (AUDIT_TAB !== "rules" || !document.getElementById("auditBg").classList.contains("open")) return;
   if (!RULES_DATA || !Array.isArray(RULES_DATA.rules)) return;
   if (!RULES_DATA.rules.some((r) => String(r.id || "") === id)) return;
+  // 대상이 현재 검색·분류에 가려질 때만 필터를 푼다(보이면 사용자가 건 필터를 그대로 둔다).
+  if (!filteredRules().some((r) => String(r.id || "") === id)) {
+    RULES_QUERY = "";
+    RULES_CAT = "ALL";
+    showToast("검색·분류를 풀어서 규칙을 보여 줍니다.");
+  }
   RULES_EXPANDED.add(id);
   renderRules();
   const heads = typeof document.querySelectorAll === "function"

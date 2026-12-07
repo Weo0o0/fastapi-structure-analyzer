@@ -2222,6 +2222,7 @@ document.addEventListener("click", (e) => {
   }
   const popJump = e.target.closest && e.target.closest("#diagPopover [data-jump]");
   if (popJump) {
+    // 의도: 진단 항목의 파일은 지도에 보이는 파일로 제한하지 않는다(서비스·헬퍼 파일도 열어야 한다). 필터링 조건을 넣지 말 것.
     e.stopPropagation();
     if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
     const targetFile = popJump.dataset.jump;
