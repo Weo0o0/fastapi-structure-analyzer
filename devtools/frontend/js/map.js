@@ -313,9 +313,12 @@ function clearMapLoadError() {
   if (box) box.remove();
 }
 
+let MAP_REQ_SEQ = 0;
 async function loadMap(manual = false) {
+  const reqSeq = ++MAP_REQ_SEQ;
   try {
     const res = await fetch("/api/map", { cache: "no-store" });
+    if (reqSeq !== MAP_REQ_SEQ) return;
     if (!res.ok) {
       setLiveStatus("error", `지도 응답 오류 (HTTP ${res.status})`);
       showMapLoadError(`서버 응답 오류 (HTTP ${res.status})`);
@@ -323,6 +326,7 @@ async function loadMap(manual = false) {
       return;
     }
     const payload = await res.json();
+    if (reqSeq !== MAP_REQ_SEQ) return;
     if (!payload || payload.error || !Array.isArray(payload.files)) {
       const errMsg = payload && payload.error ? String(payload.error) : "지도 응답 형식 오류";
       setLiveStatus("error", errMsg);
@@ -528,15 +532,14 @@ async function ensureDiagRuleIds() {
   if (typeof loadRuleIds !== "function") return new Set();
   try {
     const ids = await loadRuleIds();
-    MAP_DIAG.ruleIds = (ids && typeof ids.has === "function") ? ids : new Set();
-  } catch {
-    MAP_DIAG.ruleIds = new Set();
-  }
-  return MAP_DIAG.ruleIds;
+    if (ids && typeof ids.has === "function") { if (ids.size) MAP_DIAG.ruleIds = ids; return ids; }
+  } catch {}
+  return new Set();
 }
 
 function refreshDiagCards() {
   if (!DATA || MODE === "erd") return;
+  closeDiagPopover(false);
   const container = MODE === "lane" ? "#laneStage" : "#canvasNodes";
   document.querySelectorAll(`${container} .node-card`).forEach(card => {
     const f = DATA.files.find(x => x.path === card.dataset.file);
@@ -546,6 +549,7 @@ function refreshDiagCards() {
     if (traceBadge) card.appendChild(traceBadge);
   });
   applyHighlightState();
+  if (typeof applyLiveErrorFlashing === "function") applyLiveErrorFlashing();
   if (MODE === "lane") requestAnimationFrame(drawLaneEdges);
   else requestAnimationFrame(drawCanvasEdges);
 }

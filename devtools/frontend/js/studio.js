@@ -873,7 +873,7 @@ async function loadRules(force = false) {
 
 async function loadRuleIds() {
   if (RULES_DATA && Array.isArray(RULES_DATA.rules)) {
-    return new Set(RULES_DATA.rules.map((r) => String(r.id || "")));
+    return new Set(RULES_DATA.rules.map((r) => String((r && r.id) || "")));
   }
   try {
     const res = await fetch("/api/rules");
@@ -889,6 +889,7 @@ async function openRuleInCatalog(ruleId) {
   const id = String(ruleId || "");
   if (!id) return;
   await openAudit("rules");
+  if (AUDIT_TAB !== "rules" || !document.getElementById("auditBg").classList.contains("open")) return;
   if (!RULES_DATA || !Array.isArray(RULES_DATA.rules)) return;
   if (!RULES_DATA.rules.some((r) => String(r.id || "") === id)) return;
   RULES_EXPANDED.add(id);

@@ -101,3 +101,21 @@ class StudioRuleBridgeTests(unittest.TestCase):
         bad = _node_load_rule_ids("async () => { throw new Error('boom'); }")
         self.assertTrue(bad.get("ok"), bad)
         self.assertEqual(bad.get("ids"), [])
+
+    def test_open_rule_stops_when_modal_changed_while_waiting(self):
+        src = STUDIO.read_text(encoding="utf-8")
+        body = src.split("async function openRuleInCatalog", 1)[1].split("function setRulesQuery", 1)[0]
+        self.assertIn('AUDIT_TAB !== "rules"', body)
+
+
+class MapRequestOrderTests(unittest.TestCase):
+    def test_load_map_ignores_stale_responses_and_empty_rule_ids_not_cached(self):
+        js = (REPO / "devtools" / "frontend" / "js" / "map.js").read_text(encoding="utf-8")
+        body = js.split("async function loadMap(", 1)[1].split("async function", 1)[0]
+        self.assertIn("reqSeq !== MAP_REQ_SEQ", body)
+        ids = js.split("async function ensureDiagRuleIds", 1)[1].split("function refreshDiagCards", 1)[0]
+        self.assertIn("if (ids.size)", ids)
+
+
+if __name__ == "__main__":
+    unittest.main()
