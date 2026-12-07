@@ -46,6 +46,8 @@ python devtools/run_studio.py samples/mini-library --no-browser --legacy
 
 The top area contains the **Function Lab** and a **More** menu. Its items are API Deep Dive, Audit, API Test, DB History, Errors, Glossary, Snapshot, and Changes Only.
 
+The Function Lab tabs are **Execution order**, **How values change**, **Line by line**, **As a DB query**, and **Functions it calls** (Korean labels in the UI). The file tree option **Hide empty package files** hides empty `__init__.py` files. If the map fails to load, the screen shows a notice with a **Retry** button.
+
 | Modal and tabs | Available items |
 |---|---|
 | API Deep Dive | Auth & Authorization · Middleware & API Contract · Live DB & SQL · Outbound, Upload & Tests · Test Map · Environment Flow |

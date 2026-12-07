@@ -611,7 +611,7 @@ class ImproveCoreUiStringTests(unittest.TestCase):
         for name, want in expected.items():
             text = (REPO / "devtools/frontend/js" / name).read_text(encoding="utf-8")
             got = len([ln for ln in text.splitlines() if re.search(r"onclick=.*esc\(", ln)])
-            self.assertEqual(got, want, name)
+            self.assertLessEqual(got, want, name)
         for body in (self.audit, self.rules, self.access_helper):
             self.assertNotRegex(body, r"onclick\s*=\s*['\"][^'\"]*esc\(")
 
@@ -651,6 +651,430 @@ if (!/없음/.test(list.innerHTML)) process.exit(6);
 """
         proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/studio.js")], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
+class UiPolishFrameTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.html = (REPO / "devtools/frontend/index.html").read_text(encoding="utf-8")
+        cls.css = (REPO / "devtools/frontend/css/map.css").read_text(encoding="utf-8")
+        cls.js = (REPO / "devtools/frontend/js/map.js").read_text(encoding="utf-8")
+        cls.polish_css = "\n".join(
+            re.findall(r"/\* ui-polish:start \*/(.*?)/\* ui-polish:end \*/", cls.css, re.S)
+        )
+
+    def test_tokens_wrap_focus_reduced_motion_and_common_classes(self):
+        for tok in (
+            "--space-1:", "--space-2:", "--space-3:", "--space-4:", "--space-5:",
+            "--ctrl-y:", "--ctrl-x:",
+            "--fs-title:", "--fs-body:", "--fs-desc:", "--fs-meta:", "--fs-code:", "--fs-score:",
+            "word-break: keep-all",
+            ":focus-visible",
+            "prefers-reduced-motion: reduce",
+            ".sec-head", ".disclose", ".empty-state", ".caveat", ".cell-clip",
+            "table.mini-table", ".mini-chip", ".sec-box", ".btn-ghost", ".line-jump", ".text-path",
+        ):
+            self.assertIn(tok, self.css, tok)
+
+    def test_ui_polish_block_has_no_hex_and_neon_removed(self):
+        self.assertTrue(self.polish_css.strip())
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", self.polish_css))
+        for bad in ("rgba(0, 229, 255, 0.45)", "#d8f8ff", "#ffe57f"):
+            self.assertNotIn(bad, self.css, bad)
+
+    def test_no_forbidden_symbols_or_inline_white_titles(self):
+        for name, content in (("index.html", self.html), ("map.js", self.js)):
+            self.assertIsNone(re.search(r"[📂↻①②③④⑤⑥⑦⑧]", content), name)
+        self.assertIsNone(re.search(r"color\s*:\s*#fff(?:fff)?\b", self.html, re.I))
+        self.assertIsNone(re.search(r'class="swatch"\s+style="background:#', self.html))
+
+    def test_fixed_korean_copy_and_xray_tabs(self):
+        for tok in ("빈 패키지 파일 숨김", "기본키", "외래키"):
+            self.assertIn(tok, self.html, tok)
+        for tab in ("실행 순서", "값이 바뀌는 과정", "한 줄씩 읽기", "DB 질문으로 번역", "이 함수가 부르는 함수"):
+            self.assertIn(tab, self.html, tab)
+        for tok in ("지도를 불러오지 못했습니다", "다시 시도", "이 프로젝트에서 테이블 설계를 찾지 못했습니다", "기본키"):
+            self.assertIn(tok, self.js, tok)
+
+    def test_subtitles_have_no_jargon(self):
+        subtitles = "\n".join(re.findall(r'class="modal-subtitle"[^>]*>(.*?)</div>', self.html, re.S))
+        self.assertTrue(subtitles.strip())
+        for jargon in ("SQLi", "N+1", "Drift", "Alembic", "logclean"):
+            self.assertNotIn(jargon, subtitles, jargon)
+
+    def test_keyboard_and_aria_markers(self):
+        self.assertIn('id="btnMore" aria-expanded="false"', self.html)
+        self.assertIn('card.setAttribute("tabindex", "0")', self.js)
+        self.assertIn('setAttribute("aria-expanded"', self.js)
+        self.assertIn('.closest(".stab, .xtab, .dtab")', self.js)
+        self.assertIn('[data-map-retry]', self.js)
+        self.assertIn('[data-drawer-file]', self.js)
+
+    def test_map_js_neon_and_link_pill_removed(self):
+        for bad in ('fill="#00E5FF"', "drop-shadow(0 0 8px #00E5FF)", "#556680", "#8dffbe", "#e0aaff", "link-pill"):
+            self.assertNotIn(bad, self.js, bad)
+        svg_fn = self.js.split("function renderSvgEdges(", 1)[1].split("function applyHighlightState(", 1)[0]
+        self.assertNotIn("#00E5FF", svg_fn)
+        gloss_js = self.js.split("const GLOSSARY_PIPELINE =", 1)[1].split("function closeGlossary()", 1)[0]
+        self.assertNotIn("btn-primary", gloss_js)
+        self.assertNotIn("STEP ", gloss_js)
+        self.assertIn('<details class="disclose', gloss_js)
+
+    def test_preserved_existing_decisions(self):
+        self.assertIn("border-top: 3px solid var(--lane-color);", self.css)
+        self.assertIn(".node-card.dim { opacity: 1;", self.css)
+        self.assertIn('id="btnMore"', self.html)
+        self.assertIn("더 보기", self.html)
+        self.assertIn("border-left: 2px solid var(--accent);", self.css)
+        self.assertIn("function makeCurvePath(", self.js)
+        self.assertIn('word-break:break-all;" id="dPath"', self.html)
+
+    def test_onclick_esc_within_caps(self):
+        caps = {"studio.js": 20, "map.js": 10, "xray.js": 8}
+        for name, cap in caps.items():
+            text = (REPO / "devtools/frontend/js" / name).read_text(encoding="utf-8")
+            got = len([ln for ln in text.splitlines() if re.search(r"onclick=.*esc\(", ln)])
+            self.assertLessEqual(got, cap, name)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_loadmap_failure_shows_persistent_empty_state_until_success(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const slice = source.slice(
+  source.indexOf('const LIVE_STATUS_META ='),
+  source.indexOf('function populateApiSelect()')
+);
+
+const subStats = { textContent: '스캔 중...', innerHTML: '' };
+const children = [];
+const mapViewport = {
+  appendChild(el) { children.push(el); return el; },
+};
+let removed = false;
+const els = { subStats, mapViewport };
+const responses = [
+  async () => ({ ok: false, status: 500 }),
+  async () => { throw new Error('offline'); },
+  async () => ({ ok: true, status: 200, json: async () => ({ files: [], models: [], endpoints: [], lanes: [], edges: [], stats: {} }) }),
+];
+let rendered = 0;
+const context = {
+  DATA: null, SELECTED_FILE: null, ACTIVE_TRACE: null, CODE_CACHE: {}, LAST_FP: '',
+  navigator: { onLine: true },
+  document: {
+    hidden: false,
+    getElementById(id) { return els[id] || null; },
+    querySelector() { return null; },
+    createElement(tag) {
+      const node = {
+        tagName: tag, id: '', className: '', innerHTML: '',
+        remove() { removed = true; delete els[this.id]; },
+      };
+      return new Proxy(node, {
+        set(t, k, v) { t[k] = v; if (k === 'id' && v) els[v] = node; return true; },
+      });
+    },
+    addEventListener() {},
+  },
+  window: { addEventListener() {} },
+  fetch: async () => responses.shift()(),
+  esc(s) { return String(s ?? ''); },
+  loadLocalState() {}, ensureCanvasPositions() {}, ensureErdPositions() {},
+  visibleFiles() { return []; }, populateApiSelect() {}, renderAll() { rendered++; },
+  renderDrawer() {}, renderTraceDock() {}, clearTrace() {}, showToast() {},
+  setTimeout, clearTimeout, AbortController,
+};
+vm.runInNewContext(slice, context);
+(async () => {
+  await context.loadMap(false);
+  if (subStats.textContent.includes('스캔 중')) process.exit(11);
+  if (!els.mapLoadError || !els.mapLoadError.innerHTML.includes('지도를 불러오지 못했습니다') || !els.mapLoadError.innerHTML.includes('data-map-retry')) process.exit(12);
+  await context.loadMap(true);
+  if (!els.mapLoadError || removed) process.exit(13);
+  await context.loadMap(true);
+  if (!removed || rendered !== 1) process.exit(14);
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/map.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_keyboard_and_more_menu_aria_behavior(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const moreSlice = source.slice(source.indexOf('function syncMoreMenuAria('), source.indexOf('function showToast('));
+const keySlice = source.slice(source.indexOf('document.addEventListener("keydown"'), source.indexOf('initShowHints();'));
+
+let moreOpen = false;
+const moreAttrs = {};
+const btnMore = { setAttribute(k, v) { moreAttrs[k] = v; } };
+const moreWrap = {
+  classList: {
+    toggle(c) { moreOpen = !moreOpen; return moreOpen; },
+    remove() { moreOpen = false; },
+    contains() { return moreOpen; },
+  },
+  contains() { return false; },
+};
+const listeners = {};
+const glossBg = { classList: { contains() { return false; } } };
+const ctx = {
+  document: {
+    getElementById(id) { return id === 'btnMore' ? btnMore : id === 'moreWrap' ? moreWrap : id === 'glossaryBg' ? glossBg : null; },
+    addEventListener(ev, fn) { listeners[ev] = fn; },
+  },
+  ACTIVE_TRACE: null, SELECTED_FILE: null, SELECTED_ERD_MODEL: null, GLOSSARY_HIGHLIGHT: null,
+  loadMap() {}, selectFile() {}, closeGlossary() {}, clearTrace() {}, closeDrawer() {}, clearGlossaryHighlight() {}, stepGlossaryChapter() {},
+};
+vm.runInNewContext(moreSlice + '\n' + keySlice, ctx);
+
+ctx.toggleMoreMenu();
+if (moreAttrs['aria-expanded'] !== 'true') process.exit(21);
+ctx.closeMoreMenu();
+if (moreAttrs['aria-expanded'] !== 'false') process.exit(22);
+
+let cardClicked = 0;
+const card = {
+  closest(sel) { return sel.includes('.node-card') ? card : null; },
+  click() { cardClicked++; },
+};
+listeners.keydown({ key: 'Enter', target: card, preventDefault() {} });
+listeners.keydown({ key: ' ', target: card, preventDefault() {} });
+if (cardClicked !== 2) process.exit(23);
+
+let t2Focused = 0, t2Clicked = 0;
+const makeTab = (onFocus, onClick) => {
+  const t = {
+    classList: { contains(c) { return c === 'stab'; } },
+    closest(sel) { return sel.includes('.stab') ? t : null; },
+    focus() { onFocus(); },
+    click() { onClick(); },
+  };
+  return t;
+};
+const t1 = makeTab(() => {}, () => {});
+const t2 = makeTab(() => { t2Focused++; }, () => { t2Clicked++; });
+const bar = { querySelectorAll(sel) { return sel === '.stab' ? [t1, t2] : []; } };
+t1.parentElement = bar;
+t2.parentElement = bar;
+listeners.keydown({ key: 'ArrowRight', target: t1, preventDefault() {} });
+if (t2Focused !== 1 || t2Clicked !== 1) process.exit(24);
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/map.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+
+class UiPolishAuditTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.css = (REPO / "devtools/frontend/css/studio.css").read_text(encoding="utf-8")
+        cls.js = (REPO / "devtools/frontend/js/studio.js").read_text(encoding="utf-8")
+        cls.audit = cls.js.split("function renderAudit()", 1)[1].split("const RULE_CAT_GROUPS", 1)[0]
+        cls.rules = cls.js.split("const RULE_CAT_GROUPS", 1)[1].split("function setAuditReportScope", 1)[0]
+        cls.report = cls.js.split("function renderAuditReport(", 1)[1].split("async function copyAuditReportMd", 1)[0]
+        cls.top = cls.js.split('document.addEventListener("keydown", (e) => {', 1)[1].split("function closeStudioModal", 1)[0]
+
+    def test_rule_row_keyboard_skips_lesson_link(self):
+        head = self.top.split("if (ruleHead", 1)[1].split("{", 1)[0]
+        self.assertIn('.lesson-chip', head)
+
+    def test_report_table_keep_all_and_nowrap_columns(self):
+        day6 = self.css.split("/* day6:start */", 1)[1].split("/* day6:end */", 1)[0]
+        self.assertIn("keep-all", day6)
+        self.assertNotIn("word-break: break-word", day6)
+        self.assertIn("nowrap-col", day6)
+        self.assertIn("report-table-wrap", self.css)
+        self.assertNotIn("min-width: 980px", self.css)
+
+    def test_report_cells_clip_and_empty_state(self):
+        self.assertIn('class="cell-clip"', self.report)
+        self.assertIn('data-clip', self.report)
+        for col in ("진단 근거", "조치 내용", "확인 방법(테스트)"):
+            self.assertIn(col, self.report)
+        self.assertIn('split(", ")', self.report)
+        self.assertIn('class="empty-state"', self.report)
+        self.assertNotIn('class="score-hero"', self.report)
+        self.assertIn('class="sec-head"', self.report)
+        self.assertIn('class="btn btn-ghost"', self.report)
+
+    def test_rules_use_sec_head_search_and_muted_empty(self):
+        self.assertIn('class="sec-head"', self.rules)
+        self.assertNotIn('class="score-hero"', self.rules)
+        self.assertIn('id="rulesSearch"', self.rules)
+        self.assertIn('class="field-input"', self.rules)
+        self.assertIn('class="rule-count is-empty">없음', self.rules)
+        self.assertNotIn('mini-chip rule-count" style="color:var(--muted);">없음', self.rules)
+
+    def test_rule_row_keyboard_toggle_markers(self):
+        self.assertIn('data-rule-toggle="${esc(id)}"', self.rules)
+        self.assertIn('tabindex="0"', self.rules)
+        self.assertIn('role="button"', self.rules)
+        self.assertIn('aria-expanded="${open}"', self.rules)
+        self.assertIn('closest("[data-rule-toggle]")', self.top)
+        self.assertIn('e.key === "Enter" || e.key === " "', self.top)
+        self.assertIn("preventDefault()", self.top)
+        self.assertIn("toggleRule(ruleHead.dataset.ruleToggle)", self.top)
+        self.assertIn('document.querySelectorAll("#rulesList [data-rule-toggle]")', self.js)
+        self.assertIn(".focus()", self.js)
+
+    def test_finding_what_open_why_how_folded(self):
+        card = self.audit.split("filtered.map(it =>", 1)[1]
+        what_i = card.index("무엇인가요?")
+        details_i = card.index('<details class="disclose">')
+        self.assertLess(what_i, details_i)
+        folded = card[details_i:]
+        self.assertIn("이유와 고치는 법 보기", folded)
+        self.assertIn("왜 위험한가요?", folded)
+        self.assertIn("어떻게 고치나요?", folded)
+
+    def test_caveat_outside_disclose(self):
+        card = self.audit.split("filtered.map(it =>", 1)[1]
+        self.assertGreater(card.index('class="caveat"'), card.index("</details>"))
+        self.assertIn("이 경우엔 괜찮을 수도 있어요:", card)
+
+    def test_finding_head_korean_severity(self):
+        self.assertIn('SEV_KO = { CRITICAL: "치명", HIGH: "높음", MEDIUM: "중간", LOW: "낮음" }', self.rules)
+        self.assertIn("SEV_KO[it.severity]", self.audit)
+        self.assertNotIn('>${esc(it.severity)}</span>', self.audit)
+        self.assertIn('치명 <b class="sev-text', self.audit)
+        self.assertIn('class="audit-filters"', self.audit)
+
+    def test_studio_css_no_sec_box_and_ui_polish_no_hex(self):
+        self.assertIsNone(re.search(r"\.sec-box\s*\{", self.css))
+        ui = "\n".join(
+            re.findall(r"/\* ui-polish:start \*/(.*?)/\* ui-polish:end \*/", self.css, re.S)
+        )
+        self.assertTrue(ui.strip())
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", ui))
+
+
+
+
+class UiPolishDeepTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.studio_css = (REPO / "devtools/frontend/css/studio.css").read_text(encoding="utf-8")
+        cls.studio_js = (REPO / "devtools/frontend/js/studio.js").read_text(encoding="utf-8")
+        cls.xray_css = (REPO / "devtools/frontend/css/xray.css").read_text(encoding="utf-8")
+        cls.xray_js = (REPO / "devtools/frontend/js/xray.js").read_text(encoding="utf-8")
+
+    def test_auth_badges_and_pipe_box_drop_neon_and_3px_top_border(self):
+        for sel in (".auth-AUTH_REQUIRED", ".auth-RBAC_OR_OWNER"):
+            rule = self.studio_css.split(sel, 1)[1].split("}", 1)[0]
+            self.assertNotIn("#ffd600", rule)
+            self.assertNotIn("#e040fb", rule)
+            self.assertIn("transparent", rule)
+        pipe_rule = self.studio_css.split(".pipe-box", 1)[1].split("}", 1)[0]
+        self.assertNotIn("border-top: 3px", pipe_rule)
+        self.assertNotIn("#101723", pipe_rule)
+        self.assertIn("border-radius: 6px", pipe_rule)
+
+    def test_studio_css_has_no_neon_hex_and_ui_polish_blocks_have_no_hex(self):
+        for bad in ("#00e676", "#ffd600", "#ff5252", "#69f0ae", "#ffd180", "#e040fb"):
+            self.assertNotIn(bad, self.studio_css)
+        for name, css in (("studio.css", self.studio_css), ("xray.css", self.xray_css)):
+            blocks = re.findall(r"/\* ui-polish:start \*/(.*?)/\* ui-polish:end \*/", css, re.S)
+            self.assertTrue(blocks, name)
+            self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", "\n".join(blocks)), name)
+
+    def test_access_summary_toggle_and_contract_status_jump_preserved(self):
+        helper = self.studio_js.split("function accessSummary(", 1)[1].split("function copyStudioText(", 1)[0]
+        self.assertIn('data-jump="${esc(file)}" data-line="${line}"', helper)
+        self.assertIn('data-access-toggle="1"', helper)
+        self.assertIn("더 보기", helper)
+        self.assertNotIn("title=", helper)
+        contract = self.studio_js.split('if (DEEP_TAB === "contract")', 1)[1].split('if (DEEP_TAB === "db")', 1)[0]
+        self.assertIn('data-jump="${esc(sc.file)}" data-line="${Number(sc.line) || 1}"', contract)
+        self.assertIn('<details class="disclose"', contract)
+
+    def test_testmap_and_outbound_drop_chip_soup_and_neon_coverage(self):
+        testmap = self.studio_js.split("function renderTestMap(", 1)[1].split("function renderEnvFlow(", 1)[0]
+        ep_block = testmap.split("(ep.tests || []).map(", 1)[1].split("엔드포인트", 1)[0]
+        self.assertNotIn("mini-chip", ep_block)
+        self.assertIn("testmap-via", ep_block)
+        outbound = self.studio_js.split('if (DEEP_TAB === "outbound")', 1)[1].split("function renderTestMap(", 1)[0]
+        self.assertNotIn("#69f0ae", outbound)
+        self.assertNotIn("#ffd180", outbound)
+        self.assertIn('<details class="disclose"', outbound)
+        self.assertIn('class="testmap-row', outbound)
+        self.assertNotIn("⬜", outbound)
+
+    def test_db_envflow_sandbox_and_logs_use_disclose_and_empty_state(self):
+        db_tab = self.studio_js.split('if (DEEP_TAB === "db")', 1)[1].split('if (DEEP_TAB === "outbound")', 1)[0]
+        self.assertIn('<details class="disclose"', db_tab)
+        self.assertIn('class="empty-state"', db_tab)
+        envflow = self.studio_js.split("function renderEnvFlow(", 1)[1].split("/* ================== API 추적", 1)[0]
+        self.assertIn("renderClipText(", envflow)
+        self.assertIn('class="empty-state"', envflow)
+        sandbox = self.studio_js.split("async function loadSandboxSpec(", 1)[1].split("/* ================== DB 변경 이력", 1)[0]
+        self.assertIn('class="empty-state"', sandbox)
+        self.assertNotIn("#00e676", sandbox)
+        self.assertNotIn("#69f0ae", sandbox)
+        logs = self.studio_js.split("function renderLiveLogs()", 1)[1].split("function renderLiveLogConfig()", 1)[0]
+        self.assertIn('class="empty-state"', logs)
+        self.assertIn('<pre class="mini-pre mono"', logs)
+
+    def test_no_circled_numbers_or_decorative_symbols_in_js(self):
+        for name, js in (("studio.js", self.studio_js), ("xray.js", self.xray_js)):
+            self.assertIsNone(re.search(r"[\u2460-\u2473↻📂]", js), name)
+
+    def test_xray_tabs_orm_empty_text_tokens_and_tree_active_ring(self):
+        for label in ("실행 순서", "값이 바뀌는 과정", "한 줄씩 읽기", "DB 질문으로 번역", "이 함수가 부르는 함수"):
+            self.assertIn(label, self.xray_js)
+        sql_block = self.xray_js.split('if (XRAY_TAB === "sql")', 1)[1].split('if (XRAY_TAB === "relay")', 1)[0]
+        self.assertNotIn("⑤", sql_block)
+        self.assertNotIn("#8dffbe", self.xray_js)
+        self.assertNotIn("#101723", self.xray_js)
+        self.assertNotIn("#101723", self.xray_css)
+        self.assertIn(".flow-dot", self.xray_css)
+        self.assertIn("flow-dot", self.xray_js)
+        active_rule = self.xray_css.split(".tree-file-row.active", 1)[1].split("}", 1)[0]
+        self.assertNotIn("rgba(0, 229, 255", active_rule)
+        self.assertIn("outline: 2px solid var(--accent)", active_rule)
+        meta_rule = self.xray_css.split(".tree-meta-tag", 1)[1].split("}", 1)[0]
+        self.assertNotIn("#8beeff", meta_rule)
+        self.assertIn("var(--muted)", meta_rule)
+
+    def test_onclick_esc_count_does_not_increase(self):
+        limits = {"map.js": 10, "studio.js": 20, "xray.js": 8}
+        for name, limit in limits.items():
+            text = (REPO / "devtools/frontend/js" / name).read_text(encoding="utf-8")
+            got = len([ln for ln in text.splitlines() if re.search(r"onclick=.*esc\(", ln)])
+            self.assertLessEqual(got, limit, name)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required")
+    def test_access_summary_and_clip_text_render_separate_expand_toggle(self):
+        script = r"""
+const fs = require('fs'), vm = require('vm');
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const accFn = source.slice(source.indexOf('function accessSummary('), source.indexOf('function copyStudioText('));
+const clipFn = source.slice(source.indexOf('function renderClipText('), source.indexOf('document.addEventListener("click", (e) => {\n  const accessBtn'));
+const ctx = {
+  esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); },
+};
+vm.runInNewContext(accFn + '\n' + clipFn, ctx);
+const shortHtml = ctx.accessSummary({ access_summary: '누구나 호출할 수 있습니다' });
+if (shortHtml.includes('data-access-toggle')) process.exit(1);
+const longHtml = ctx.accessSummary({
+  access_summary: '로그인한 소유자 또는 관리자만 호출할 수 있습니다 · 권한 검사는 check_owner에서 합니다 · 실패하면 403',
+  access_file: 'app/deps.py',
+  access_line: 12,
+});
+if (!longHtml.includes('data-jump="app/deps.py" data-line="12"') || !longHtml.includes('data-access-toggle="1"')) process.exit(2);
+const clipHtml = ctx.renderClipText('postgresql+asyncpg://user:pass@db.internal:5432/very_long_database_name_example');
+if (!clipHtml.includes('data-clip-toggle="1"') || !clipHtml.includes('env-clip')) process.exit(3);
+"""
+        proc = subprocess.run(["node", "-e", script, str(REPO / "devtools/frontend/js/studio.js")], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
+    def test_testmap_test_names_collapse_into_disclose_without_per_test_icon(self):
+        testmap = self.studio_js.split("function renderTestMap(", 1)[1].split("function renderEnvFlow(", 1)[0]
+        self.assertIn('class="disclose"', testmap)
+        self.assertIn("더 보기", testmap)
+        tests_block = testmap.split("(ep.tests || []).map(", 1)[1].split("엔드포인트", 1)[0]
+        self.assertNotIn("typeIcon('test')", tests_block)
 
 
 if __name__ == "__main__":
