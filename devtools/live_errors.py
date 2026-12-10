@@ -396,10 +396,10 @@ def _make_notifying_engine_class(base_cls: type) -> type:
                 parsed = loglevel_engine.parse_log_line(safe_line)
                 if parsed is not None:
                     parsed["message"] = loglevel_engine.mask_log_message(parsed["message"])
-                    secret_keys = getattr(cleaner, "JSON_SECRET_KEYS", None)
-                    if secret_keys is not None:
+                    is_secret_key = getattr(cleaner, "is_secret_key", None)
+                    if is_secret_key is not None:
                         parsed["extra"] = {
-                            key: "[MASKED]" if secret_keys.search(key) else value
+                            key: "[MASKED]" if is_secret_key(key) else value
                             for key, value in parsed["extra"].items()
                         }
                     with self._pending_lock:

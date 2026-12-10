@@ -116,10 +116,31 @@ def mask_sensitive(text: str, mask_email: Optional[bool] = None) -> tuple[str, b
     return out, masked_any
 
 
-JSON_SECRET_KEYS = re.compile(
-    r"(?:^|[_-])(?:password|passwd|pwd|pw|secret|client_?secret|api_?key|apikey|access_?token|refresh_?token|id_?token|token|auth_?token|session_?id|sessionid|private_?key|jwt|authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|x-secret)$",
-    re.I,
-)
+# 키 이름을 단어로 나눠 판정합니다. "monkey"·"keyboard"처럼 글자만 포함한 키는 가리지 않습니다.
+_SECRET_WORDS = {
+    "password", "passwd", "pwd", "pw", "pass", "secret", "token", "key",
+    "credential", "credentials", "auth", "authorization", "authentication",
+    "cookie", "jwt", "bearer", "session",
+}
+# 붙여 쓴 흔한 형태(apikey, accesstoken)는 단어 경계가 없어 목록으로 처리합니다.
+_SECRET_COMPOUNDS = {
+    "apikey", "accesstoken", "refreshtoken", "idtoken", "authtoken",
+    "clientsecret", "privatekey", "secretkey", "accesskey", "sessionid",
+    "userpassword", "newpassword", "oldpassword",
+}
+
+
+def is_secret_key(key: str) -> bool:
+    """키 이름을 밑줄·하이픈·점·공백·camelCase 경계로 나눠 비밀값 키인지 판정합니다."""
+    name = re.sub(r"[_\-. ]+", " ", str(key))
+    name = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    name = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", name)
+    words = re.findall(r"[A-Za-z0-9]+", name.lower())
+    if any(word in _SECRET_WORDS for word in words):
+        return True
+    return "".join(words) in _SECRET_COMPOUNDS
+
+
 MAX_JSON_LINE_BYTES = 64 * 1024
 
 
@@ -128,7 +149,7 @@ def _mask_json_value(value):
         out = {}
         changed = False
         for key, item in value.items():
-            if isinstance(key, str) and JSON_SECRET_KEYS.search(key):
+            if isinstance(key, str) and is_secret_key(key):
                 out[key] = "[MASKED]"
                 changed = True
             else:
