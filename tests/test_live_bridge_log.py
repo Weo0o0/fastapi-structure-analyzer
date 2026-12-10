@@ -162,6 +162,65 @@ ValueError: FAKE-broken
         finally:
             engine.close()
 
+    def test_word_based_secret_keys_masked_in_mask_line(self):
+        for row in (
+            {"secret_key": "FAKE-secret-key"},
+            {"newPassword": "FAKE-new-password"},
+            {"userToken": "FAKE-user-token"},
+            {"auth": {"pass": "FAKE-nested-pass"}},
+            {"apikey": "FAKE-api-key"},
+            {"accesstoken": "FAKE-access-token"},
+        ):
+            saved, changed = logclean.mask_line(json.dumps(row))
+            self.assertTrue(changed, row)
+            self.assertIn("[MASKED]", saved)
+            self.assertNotIn("FAKE-", saved)
+
+        normal = {
+            "monkey": "FAKE-monkey", "keyboard": "FAKE-keyboard",
+            "passenger": "FAKE-passenger", "compass": "FAKE-compass",
+            "tokenizer": "FAKE-tokenizer", "requestId": "FAKE-request",
+            "status": "FAKE-status",
+        }
+        saved, changed = logclean.mask_line(json.dumps(normal))
+        self.assertFalse(changed)
+        for value in normal.values():
+            self.assertIn(value, saved)
+
+    def test_word_based_secret_keys_masked_in_studio_extra(self):
+        sent = []
+        cls = live_errors._make_notifying_engine_class(logclean.LogCleanerEngine)
+        engine = cls(level_feed=True, post_logs=sent.extend, start_flusher=False)
+        try:
+            for row in (
+                {"level": "ERROR", "message": "bad", "secret_key": "FAKE-secret-key",
+                 "newPassword": "FAKE-new-password", "userToken": "FAKE-user-token",
+                 "auth": {"pass": "FAKE-nested-pass"}, "monkey": "FAKE-monkey"},
+                {"level": "ERROR", "message": "bad", "keyboard": "FAKE-keyboard",
+                 "passenger": "FAKE-passenger", "compass": "FAKE-compass",
+                 "tokenizer": "FAKE-tokenizer", "requestId": "FAKE-request"},
+                {"level": "ERROR", "message": "bad", "status": "FAKE-status"},
+            ):
+                engine.feed_line(json.dumps(row))
+            engine.flush_logs(drain_all=True)
+            self.assertEqual(len(sent), 3)
+            extra = {}
+            for entry in sent:
+                extra.update(entry["extra"])
+            for key in ("secret_key", "newPassword", "userToken", "auth"):
+                self.assertEqual(extra.get(key), "[MASKED]", key)
+            for key, value in (
+                ("monkey", "FAKE-monkey"), ("keyboard", "FAKE-keyboard"),
+                ("passenger", "FAKE-passenger"), ("compass", "FAKE-compass"),
+                ("tokenizer", "FAKE-tokenizer"), ("requestId", "FAKE-request"),
+                ("status", "FAKE-status"),
+            ):
+                self.assertEqual(extra.get(key), value, key)
+            self.assertNotIn("FAKE-secret-key", repr(sent))
+            self.assertNotIn("FAKE-nested-pass", repr(sent))
+        finally:
+            engine.close()
+
     def test_port_error_uses_message_and_os_command(self):
         engine = logclean.LogCleanerEngine()
         with contextlib.redirect_stdout(io.StringIO()):
