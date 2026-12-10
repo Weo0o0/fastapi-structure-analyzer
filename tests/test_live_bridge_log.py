@@ -162,6 +162,14 @@ ValueError: FAKE-broken
         finally:
             engine.close()
 
+    def test_secret_key_compound_suffix_and_long_key_speed(self):
+        import time
+        for key in ("user_sessionid", "ssh-privatekey", "HTTPSToken", "APIKey"):
+            self.assertTrue(logclean.is_secret_key(key), key)
+        started = time.monotonic()
+        self.assertFalse(logclean.is_secret_key("A" * 64000))
+        self.assertLess(time.monotonic() - started, 2)
+
     def test_secret_key_words_and_joined_forms(self):
         for key in ("dbpassword", "csrftoken", "DB_PASSWORD", "clientSecret", "x-api-key", "Set-Cookie"):
             self.assertTrue(logclean.is_secret_key(key), key)

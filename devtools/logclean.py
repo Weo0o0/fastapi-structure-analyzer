@@ -137,9 +137,9 @@ def is_secret_key(key: str) -> bool:
     """키 이름을 밑줄·하이픈·점·공백·camelCase 경계로 나눠 비밀값 키인지 판정합니다."""
     name = re.sub(r"[_\-. ]+", " ", str(key))
     name = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
-    name = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", name)
+    name = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", name)
     words = re.findall(r"[A-Za-z0-9]+", name.lower())
-    if any(word in _SECRET_WORDS or word.endswith(_SECRET_SUFFIXES) for word in words):
+    if any(word in _SECRET_WORDS or word in _SECRET_COMPOUNDS or word.endswith(_SECRET_SUFFIXES) for word in words):
         return True
     return "".join(words) in _SECRET_COMPOUNDS
 

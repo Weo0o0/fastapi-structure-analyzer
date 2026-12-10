@@ -717,14 +717,14 @@ def _display_line(text: str) -> str:
 
 
 def _run_child(engine: Any, argv: list[str], raw: _RawRecorder | None, mask: Callable) -> dict[str, Any] | None:
+    stopper: list[threading.Thread] = []
+    stop: Callable[[], None] | None = None
+    state: dict[str, Any] = {"started": False, "stopped": False, "last_err": "", "last_line": ""}
     try:
         proc = live_run.start_child(argv)
     except OSError as exc:
         print(f"⚠️ 서버를 실행하지 못했습니다: {exc}", file=sys.stderr)
         return None
-    stopper: list[threading.Thread] = []
-    stop: Callable[[], None] | None = None
-    state: dict[str, Any] = {"started": False, "stopped": False, "last_err": "", "last_line": ""}
     try:
         t0 = time.monotonic()
 
@@ -756,7 +756,7 @@ def _run_child(engine: Any, argv: list[str], raw: _RawRecorder | None, mask: Cal
     finally:
         try:
             group_alive = proc.poll() is None if os.name == "nt" else live_run._group_alive(proc)
-            if group_alive:
+            if group_alive and not any(th.is_alive() for th in stopper):
                 if stop is not None:
                     stop()
                 else:
@@ -834,21 +834,24 @@ def _bridge_session(
     started_at = datetime.datetime.now()
     real_stdout = sys.stdout
     tee = _CleanTee(real_stdout, logclean.ANSI_RE) if may_save else None
-    raw = _RawRecorder(mask, logclean.ANSI_RE) if may_save else None
+    raw: _RawRecorder | None = None
     old_signals: dict[Any, Any] = {}
-    if argv and threading.current_thread() is threading.main_thread():
-        def _stop_on_signal(signum: int, _frame: Any) -> None:
-            raise SystemExit(128 + signum)
-
-        for name in (("SIGTERM",) if os.name == "nt" else ("SIGTERM", "SIGHUP")):
-            sig = getattr(signal, name, None)
-            if sig is None:
-                continue
-            try:
-                old_signals[sig] = signal.signal(sig, _stop_on_signal)
-            except (ValueError, OSError):
-                pass
     try:
+        raw = _RawRecorder(mask, logclean.ANSI_RE) if may_save else None
+        if (argv or raw is not None) and threading.current_thread() is threading.main_thread():
+            def _stop_on_signal(signum: int, _frame: Any) -> None:
+                for other in old_signals:  # 정리 중 같은 신호가 또 와도 끊기지 않게
+                    signal.signal(other, signal.SIG_IGN)
+                raise SystemExit(128 + signum)
+
+            for name in (("SIGTERM",) if os.name == "nt" else ("SIGTERM", "SIGHUP")):
+                sig = getattr(signal, name, None)
+                if sig is None:
+                    continue
+                try:
+                    old_signals[sig] = signal.signal(sig, _stop_on_signal)
+                except (ValueError, OSError):
+                    pass
         info: dict[str, Any] | None = None
         command = live_run.display_command(argv) if argv else ""
         if command:

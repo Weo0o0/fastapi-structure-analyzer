@@ -616,7 +616,7 @@ class SignalStopTests(_BridgeCase):
             time.sleep(0.1)
         self.fail(f"프로세스 {pid} 가 남아 있습니다")
 
-    def _signal_bridge(self, sig: int) -> None:
+    def _signal_bridge(self, sig: int, second: int | None = None) -> None:
         self._fake_uvicorn()
         reports_tmp = DEVTOOLS / "live_reports" / ".tmp"
         before = set(reports_tmp.glob("raw-*.log")) if reports_tmp.exists() else set()
@@ -637,6 +637,9 @@ class SignalStopTests(_BridgeCase):
             self.assertTrue(pids_file.exists(), proc.stderr.read() if proc.poll() is not None else "가짜 서버가 시작되지 않았습니다")
             child, grand = map(int, pids_file.read_text(encoding="utf-8").split())
             proc.send_signal(sig)
+            if second is not None:
+                time.sleep(0.05)
+                proc.send_signal(second)
             try:
                 proc.wait(timeout=20)
             except subprocess.TimeoutExpired:
@@ -671,6 +674,9 @@ class SignalStopTests(_BridgeCase):
 
     def test_sighup_stops_children_and_removes_temp(self):
         self._signal_bridge(signal.SIGHUP)
+
+    def test_second_signal_during_cleanup_does_not_leave_children(self):
+        self._signal_bridge(signal.SIGTERM, signal.SIGHUP)
 
 
 class StartChildInterruptTests(_BridgeCase):
