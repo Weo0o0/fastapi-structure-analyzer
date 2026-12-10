@@ -589,5 +589,150 @@ class RealUvicornTests(_BridgeCase):
         self.assertTrue(live_run.port_free("127.0.0.1", port), "Ctrl+C 뒤에도 포트가 사용 중입니다")
 
 
+@unittest.skipIf(os.name == "nt", "POSIX 신호 종료 검사")
+class SignalStopTests(_BridgeCase):
+    """--run 브리지가 SIGTERM/SIGHUP으로 끝나도 자식·손자와 임시 파일을 남기지 않음"""
+
+    def _fake_uvicorn(self) -> None:
+        uv = self.tmp / "uvicorn"
+        uv.mkdir()
+        (uv / "__init__.py").write_text("", encoding="utf-8")
+        (uv / "__main__.py").write_text(
+            "import os, subprocess, sys, time\n"
+            "w = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            "open('pids.txt', 'w').write(f'{os.getpid()} {w.pid}\\n')\n"
+            "print('INFO:     Application startup complete.', flush=True)\n"
+            "time.sleep(120)\n",
+            encoding="utf-8",
+        )
+
+    def _assert_gone(self, pid: int) -> None:
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        self.fail(f"프로세스 {pid} 가 남아 있습니다")
+
+    def _signal_bridge(self, sig: int) -> None:
+        self._fake_uvicorn()
+        reports_tmp = DEVTOOLS / "live_reports" / ".tmp"
+        before = set(reports_tmp.glob("raw-*.log")) if reports_tmp.exists() else set()
+        proc = subprocess.Popen(
+            [sys.executable, str(DEVTOOLS / "live_errors.py"), "--run",
+             f"uvicorn app.main:app --port {_free_port()}", "--root", str(self.tmp),
+             "--studio", "http://127.0.0.1:9", "--no-level-feed", "--no-menu", "--save", "raw"],
+            cwd=str(self.tmp), stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+        )
+        pids_file = self.tmp / "pids.txt"
+        child = grand = None
+        try:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and not pids_file.exists():
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+            self.assertTrue(pids_file.exists(), proc.stderr.read() if proc.poll() is not None else "가짜 서버가 시작되지 않았습니다")
+            child, grand = map(int, pids_file.read_text(encoding="utf-8").split())
+            proc.send_signal(sig)
+            try:
+                proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+                self.fail("신호 뒤 브리지가 끝나지 않았습니다")
+            self.assertEqual(proc.returncode, 128 + sig)
+            self._assert_gone(child)
+            self._assert_gone(grand)
+            after = set(reports_tmp.glob("raw-*.log")) if reports_tmp.exists() else set()
+            self.assertEqual(after - before, set())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            for pid in (child, grand):
+                if pid:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            if reports_tmp.exists():
+                for path in set(reports_tmp.glob("raw-*.log")) - before:
+                    path.unlink(missing_ok=True)
+            if proc.stdout is not None:
+                proc.stdout.close()
+            if proc.stderr is not None:
+                proc.stderr.close()
+
+    def test_sigterm_stops_children_and_removes_temp(self):
+        self._signal_bridge(signal.SIGTERM)
+
+    def test_sighup_stops_children_and_removes_temp(self):
+        self._signal_bridge(signal.SIGHUP)
+
+
+class StartChildInterruptTests(_BridgeCase):
+    """start_child 직후 KeyboardInterrupt 가 와도 자식을 정리함"""
+
+    def test_interrupt_right_after_start_child_stops_child(self):
+        script = self.tmp / "hold.py"
+        script.write_text(
+            "import subprocess, sys, time\n"
+            "w = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "open('hold.pid', 'w').write(str(w.pid))\n"
+            "time.sleep(60)\n",
+            encoding="utf-8",
+        )
+        real_start = live_run.start_child
+        holder: dict = {}
+
+        def wrapped(argv, nt=None):
+            proc = real_start([sys.executable, str(script)])
+            holder["proc"] = proc
+            deadline = real_mono() + 5
+            while real_mono() < deadline and not (self.tmp / "hold.pid").exists():
+                time.sleep(0.05)
+            return proc
+
+        real_mono = time.monotonic
+
+        def boom():
+            if "proc" in holder and not holder.get("hit"):
+                holder["hit"] = True
+                raise KeyboardInterrupt
+            return real_mono()
+
+        try:
+            with mock.patch.object(live_run, "start_child", wrapped), \
+                    mock.patch.object(live_errors.time, "monotonic", boom):
+                with self.assertRaises(KeyboardInterrupt):
+                    live_errors._run_child(
+                        type("Engine", (), {"feed_line": lambda self, line: None})(),
+                        [sys.executable, str(script)], None, sys.modules["logclean"].mask_line,
+                    )
+            proc = holder["proc"]
+            self.assertIsNotNone(proc.poll())
+            pid_file = self.tmp / "hold.pid"
+            if pid_file.exists() and os.name != "nt":
+                worker = int(pid_file.read_text(encoding="utf-8"))
+                deadline = time.monotonic() + 5
+                gone = False
+                while time.monotonic() < deadline and not gone:
+                    try:
+                        os.kill(worker, 0)
+                        time.sleep(0.1)
+                    except ProcessLookupError:
+                        gone = True
+                self.assertTrue(gone, "start_child 직후 중단에서 손자 프로세스가 남았습니다")
+        finally:
+            proc = holder.get("proc")
+            if proc is not None and proc.poll() is None:
+                live_run.stop_child(proc)
+            if proc is not None and proc.stdout is not None and not proc.stdout.closed:
+                proc.stdout.close()
+
+
 if __name__ == "__main__":
     unittest.main()

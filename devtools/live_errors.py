@@ -24,6 +24,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -721,41 +722,45 @@ def _run_child(engine: Any, argv: list[str], raw: _RawRecorder | None, mask: Cal
     except OSError as exc:
         print(f"⚠️ 서버를 실행하지 못했습니다: {exc}", file=sys.stderr)
         return None
-    t0 = time.monotonic()
-    state: dict[str, Any] = {"started": False, "stopped": False, "last_err": "", "last_line": ""}
     stopper: list[threading.Thread] = []
-
-    def stop() -> None:
-        th = threading.Thread(target=live_run.stop_child, args=(proc,), daemon=True)
-        th.start()
-        stopper.append(th)
-
-    def on_interrupt() -> None:
-        state["stopped"] = True
-        stop()
-
-    ansi_re = getattr(sys.modules.get("logclean"), "ANSI_RE", re.compile(r"\x1b\[[0-9;?]{0,20}[A-Za-z]"))
-
-    def on_line(line: str) -> None:
-        text = mask(ansi_re.sub("", line.strip()))[0]
-        if not text:
-            return
-        if "Application startup complete" in text:
-            state["started"] = True
-        shown = _display_line(text)
-        state["last_line"] = shown
-        if _ERRORISH_RE.search(text):
-            state["last_err"] = shown
-
-    q: queue.Queue = queue.Queue()
-    threading.Thread(target=_pump, args=(proc.stdout, q, True), daemon=True).start()
+    stop: Callable[[], None] | None = None
+    state: dict[str, Any] = {"started": False, "stopped": False, "last_err": "", "last_line": ""}
     try:
+        t0 = time.monotonic()
+
+        def stop() -> None:
+            th = threading.Thread(target=live_run.stop_child, args=(proc,), daemon=True)
+            th.start()
+            stopper.append(th)
+
+        def on_interrupt() -> None:
+            state["stopped"] = True
+            stop()
+
+        ansi_re = getattr(sys.modules.get("logclean"), "ANSI_RE", re.compile(r"\x1b\[[0-9;?]{0,20}[A-Za-z]"))
+
+        def on_line(line: str) -> None:
+            text = mask(ansi_re.sub("", line.strip()))[0]
+            if not text:
+                return
+            if "Application startup complete" in text:
+                state["started"] = True
+            shown = _display_line(text)
+            state["last_line"] = shown
+            if _ERRORISH_RE.search(text):
+                state["last_err"] = shown
+
+        q: queue.Queue = queue.Queue()
+        threading.Thread(target=_pump, args=(proc.stdout, q, True), daemon=True).start()
         _consume(engine, q, raw, on_interrupt, on_line, None)
     finally:
         try:
             group_alive = proc.poll() is None if os.name == "nt" else live_run._group_alive(proc)
             if group_alive:
-                stop()
+                if stop is not None:
+                    stop()
+                else:
+                    live_run.stop_child(proc)
             for th in stopper:
                 while th.is_alive():
                     try:
@@ -830,6 +835,19 @@ def _bridge_session(
     real_stdout = sys.stdout
     tee = _CleanTee(real_stdout, logclean.ANSI_RE) if may_save else None
     raw = _RawRecorder(mask, logclean.ANSI_RE) if may_save else None
+    old_signals: dict[Any, Any] = {}
+    if argv and threading.current_thread() is threading.main_thread():
+        def _stop_on_signal(signum: int, _frame: Any) -> None:
+            raise SystemExit(128 + signum)
+
+        for name in (("SIGTERM",) if os.name == "nt" else ("SIGTERM", "SIGHUP")):
+            sig = getattr(signal, name, None)
+            if sig is None:
+                continue
+            try:
+                old_signals[sig] = signal.signal(sig, _stop_on_signal)
+            except (ValueError, OSError):
+                pass
     try:
         info: dict[str, Any] | None = None
         command = live_run.display_command(argv) if argv else ""
@@ -889,6 +907,11 @@ def _bridge_session(
             return info["exit_code"]
         return 0
     finally:
+        for sig, handler in old_signals.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
         if raw is not None:
             raw.discard()
 
