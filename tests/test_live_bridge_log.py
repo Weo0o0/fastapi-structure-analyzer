@@ -162,6 +162,12 @@ ValueError: FAKE-broken
         finally:
             engine.close()
 
+    def test_secret_key_words_and_joined_forms(self):
+        for key in ("dbpassword", "csrftoken", "DB_PASSWORD", "clientSecret", "x-api-key", "Set-Cookie"):
+            self.assertTrue(logclean.is_secret_key(key), key)
+        for key in ("monkey", "keyboard", "passenger", "compass", "tokenizer", "requestId", "status", "hockey"):
+            self.assertFalse(logclean.is_secret_key(key), key)
+
     def test_word_based_secret_keys_masked_in_mask_line(self):
         for row in (
             {"secret_key": "FAKE-secret-key"},

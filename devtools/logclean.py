@@ -129,6 +129,9 @@ _SECRET_COMPOUNDS = {
     "userpassword", "newpassword", "oldpassword",
 }
 
+# 소문자로 붙여 쓴 dbpassword·csrftoken 같은 키용. key는 monkey 때문에 넣지 않습니다.
+_SECRET_SUFFIXES = ("password", "passwd", "secret", "credential", "credentials", "token", "apikey")
+
 
 def is_secret_key(key: str) -> bool:
     """키 이름을 밑줄·하이픈·점·공백·camelCase 경계로 나눠 비밀값 키인지 판정합니다."""
@@ -136,7 +139,7 @@ def is_secret_key(key: str) -> bool:
     name = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
     name = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", name)
     words = re.findall(r"[A-Za-z0-9]+", name.lower())
-    if any(word in _SECRET_WORDS for word in words):
+    if any(word in _SECRET_WORDS or word.endswith(_SECRET_SUFFIXES) for word in words):
         return True
     return "".join(words) in _SECRET_COMPOUNDS
 
