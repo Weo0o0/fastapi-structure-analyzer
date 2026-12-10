@@ -1,0 +1,12 @@
+INFO:     127.0.0.1:51000 - "POST /books HTTP/1.1" 500 Internal Server Error
+ERROR:    Exception in ASGI application
+Traceback (most recent call last):
+  File "/proj/.venv/lib/python3.13/site-packages/uvicorn/protocols/http/h11_impl.py", line 403, in run_asgi
+    result = await app(  # type: ignore[func-returns-value]
+  File "/proj/app/services/book_service.py", line 25, in create_book
+    db.commit()
+    ~~~~~~~~~^^
+sqlalchemy.exc.IntegrityError: (sqlite3.IntegrityError) UNIQUE constraint failed: books.isbn
+[SQL: INSERT INTO books (title, isbn, author_id) VALUES (?, ?, ?)]
+[parameters: ('FAKE-title', 'FAKE-isbn', 1)]
+(Background on this error at: https://sqlalche.me/e/20/gkpj)

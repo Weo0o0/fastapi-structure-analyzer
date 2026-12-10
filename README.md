@@ -150,21 +150,63 @@ curl 'http://127.0.0.1:8765/api/diagnosis_report?format=md&scope=all&download=1'
 
 ## 10. 테스트 실행
 
-루트 테스트는 `unittest`로, 각 샘플 기능 테스트는 `pytest`로 실행합니다. 현재 루트 unittest는 336개입니다.
+루트 테스트는 `unittest`로, 각 샘플 기능 테스트는 `pytest`로 실행합니다. 현재 루트 unittest는 471개입니다.
 
-### `--pipe` 실시간 에러 점멸
+### 라이브 오류 브리지
 
-터미널을 두 개 엽니다. 첫 번째에서는 스튜디오를 실행하고, 두 번째에서는 백엔드 폴더에서 서버 로그를 연결합니다.
+지도 점멸까지 보려면 다른 터미널에서 먼저 `python devtools/run_studio.py <백엔드 폴더>`로 스튜디오를 켭니다. 스튜디오가 꺼져 있어도 터미널 정제와 저장은 동작합니다.
 
-```bash
-# 터미널 1: 저장소 루트에서
-python devtools/run_studio.py <백엔드 폴더>
+`devtools/` 폴더만 내 프로젝트 최상위에 복사한 뒤, **프로젝트 최상위**(app 폴더가 보이는 곳)에서 실행합니다.
 
-# 터미널 2: 백엔드 폴더에서
-uvicorn main:app --port 8000 2>&1 | python <저장소 경로>/devtools/live_errors.py --pipe --root .
+Windows (cmd, `.venv` 활성화 후):
+
+```bat
+.venv\Scripts\activate
+python devtools\live_errors.py --run "uvicorn app.main:app --port 8000 --reload" --root .
 ```
 
+Windows (PowerShell, `.venv` 활성화 후):
+
+```powershell
+.venv\Scripts\Activate.ps1
+python devtools\live_errors.py --run "uvicorn app.main:app --port 8000 --reload" --root .
+```
+
+macOS (`.venv` 활성화 후):
+
+```bash
+source .venv/bin/activate
+python devtools/live_errors.py --run "uvicorn app.main:app --port 8000 --reload" --root .
+```
+
+기존 파이프 방식도 그대로 됩니다. 서버 출력이 바로 보이게 `python -m uvicorn`을 권장합니다.
+
+```bash
+# macOS/Linux
+PYTHONUNBUFFERED=1 python -m uvicorn app.main:app --port 8000 2>&1 | python devtools/live_errors.py --pipe --root .
+```
+
+```bat
+:: Windows cmd
+set PYTHONUNBUFFERED=1
+python -m uvicorn app.main:app --port 8000 2>&1 | python devtools\live_errors.py --pipe --root .
+```
+
+옵션: `--run "<명령>"`(브리지가 서버를 직접 실행), `--view {clean,all}`(`--all`은 별칭, clean=오류·경고만 / all=정상 요청 포함), `--save {clean,raw,none}`(종료 시 저장 방식), `--no-menu`(메뉴 생략). 옵션을 주지 않으면 콘솔에서 보기·저장 메뉴를 묻고, 콘솔이 없으면 정제 보기·저장 안 함이 기본입니다.
+
+저장하면 `devtools/live_reports/<YYYYMMDD-HHMMSS>/`에 `report.txt`, `summary.json`, `clean.log` 또는 `raw.log`가 생깁니다. 처음 저장할 때 `devtools/live_reports/.gitignore`가 자동 생성되고, 이 저장소의 `.gitignore`에도 `devtools/live_reports/`가 들어 있습니다. 콘솔이 없을 때는 파일을 저장하지 않습니다.
+
+JSON 한 줄 로그도 글자 로그와 같이 정제합니다. 인식하는 키: 수준(`level`/`levelname`/`severity`/`lvl`), 메시지(`message`/`msg`/`event`), 로거(`logger`/`name`), 요청 ID(`request_id`/`req_id`/`correlation_id`), `method`, 경로(`path`/`url`), 상태(`status`/`status_code`), 클라이언트 IP(`client_ip`/`client`/`ip`/`remote_addr`, 없으면 `-`), 예외(`error`/`exc_info`/`exception`/`exc`/`traceback`/`stack`). 비밀 키 값은 `[MASKED]`로 가립니다.
+
 `--root`는 백엔드 폴더를 기준으로 에러 파일 경로를 지도와 연결합니다. `--studio`는 연결할 스튜디오 주소이며 기본값은 `http://127.0.0.1:8765`입니다. 스튜디오가 실행 중일 때 `python devtools/live_errors.py --test-notify`로 연결과 점멸을 확인할 수 있습니다.
+
+| 문제 | 원인과 해결 |
+|---|---|
+| `[Errno 2] No such file or directory` / `can't open file` | 실행 위치가 잘못됐거나 파일이 없습니다. 프로젝트 최상위에서 `python devtools/live_errors.py ...`로 실행하고, devtools 폴더 안에서 다시 devtools를 실행하지 않았는지 확인합니다. |
+| `python: command not found` (macOS) | `.venv`가 꺼져 있습니다. `source .venv/bin/activate` 후 다시 실행합니다. |
+| 포트가 이미 사용 중 | 다른 프로그램이 같은 포트를 쓰고 있습니다. Windows는 `netstat -ano \| findstr :8000`, macOS/Linux는 `lsof -nP -iTCP:8000 -sTCP:LISTEN`으로 확인한 뒤 종료하거나 `--port`로 다른 포트를 지정합니다. |
+| `Could not import module "app.main"` | 실행 위치가 다르거나, 설치된 `app` 패키지가 내 프로젝트의 `app` 폴더를 가로챘을 수 있습니다. 프로젝트 최상위에서 실행하고, 필요 없으면 `pip uninstall app` 후 `app/__init__.py`(빈 파일)를 둡니다. |
+| 새 API가 안 보임 | 서버가 예전 코드를 들고 있습니다. `--reload`를 붙여 다시 실행합니다. |
 
 ### `logclean` 단독 실행
 

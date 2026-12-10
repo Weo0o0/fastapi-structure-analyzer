@@ -1617,7 +1617,7 @@ function renderLiveErrorsModal() {
   if (LIVE_TAB === "logs") { renderLiveLogs(); return; }
   if (LIVE_TAB === "config") { renderLiveLogConfig(); return; }
   const st = LIVE_ERR_STATE;
-  const pipeCmd = "uvicorn app.main:app --reload 2>&1 | python devtools/live_errors.py --pipe";
+  const pipeCmd = "python devtools/live_errors.py --run \"uvicorn app.main:app --port 8000 --reload\" --root .";
   document.getElementById("liveErrBody").innerHTML = `
     <details class="disclose" style="margin-bottom:var(--space-3);">
       <summary>서버 실시간 에러 연결 명령어 보기</summary>
@@ -1655,7 +1655,7 @@ function renderLiveLogs() {
       ${log.file ? `<span class="line-jump mono" data-jump="${esc(log.file)}" data-line="1">${esc(log.logger)}</span>` : `<span>${esc(log.logger)}</span>`}
       <span style="flex:1;overflow-wrap:anywhere;">${esc(log.message)}</span>${log.request_id ? `<button class="mini-chip" data-req="${esc(log.request_id)}">req ${esc(log.request_id.slice(0, 8))}</button>` : ""}
     </div>`; }).join("")}
-  </div>` : `<div class="empty-state"><div>아직 수집된 로그가 없습니다. 아래 명령으로 서버 출력을 연결해 보세요 (P28).</div><pre class="mini-pre mono" style="margin-top:var(--space-2);text-align:left;">uvicorn main:app 2&gt;&amp;1 | python devtools/live_errors.py --pipe</pre></div>`}
+  </div>` : `<div class="empty-state"><div>아직 수집된 로그가 없습니다. 아래 명령으로 서버 출력을 연결해 보세요 (P28).</div><pre class="mini-pre mono" style="margin-top:var(--space-2);text-align:left;">python devtools/live_errors.py --run &quot;uvicorn app.main:app --port 8000 --reload&quot; --root .</pre></div>`}
   ${SHOW_HINTS ? `<div class="code-hint">DEBUG는 개발 중 자세히, INFO는 평소 흐름, WARNING은 이상한 징후, ERROR는 실패, CRITICAL은 서비스 중단급입니다. 운영에서는 보통 INFO 이상을 봅니다.</div>` : ""}`;
   const list = document.getElementById("liveLogList");
   if (list) list.addEventListener("click", (e) => {

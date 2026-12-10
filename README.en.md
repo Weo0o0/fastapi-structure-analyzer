@@ -150,21 +150,63 @@ Pattern-based findings can be false positives and require human review. Suspecte
 
 ## 10. Running tests
 
-The repository suite uses `unittest`; each sample's functional tests use `pytest`. The current repository suite has 336 tests.
+The repository suite uses `unittest`; each sample's functional tests use `pytest`. The current repository suite has 471 tests.
 
-### `--pipe` live error blink
+### Live error bridge
 
-Open two terminals. Start the studio in the first, then pipe the backend server logs from the backend folder in the second.
+To see the map blink as well, start the studio first in another terminal with `python devtools/run_studio.py <backend folder>`. Terminal cleanup and saving work even when the studio is not running.
 
-```bash
-# Terminal 1: from the repository root
-python devtools/run_studio.py <backend folder>
+Copy only the `devtools/` folder into your project root, then run it from the **project root** (where your app folder is visible).
 
-# Terminal 2: from the backend folder
-uvicorn main:app --port 8000 2>&1 | python <repository path>/devtools/live_errors.py --pipe --root .
+Windows (cmd, after activating `.venv`):
+
+```bat
+.venv\Scripts\activate
+python devtools\live_errors.py --run "uvicorn app.main:app --port 8000 --reload" --root .
 ```
 
+Windows (PowerShell, after activating `.venv`):
+
+```powershell
+.venv\Scripts\Activate.ps1
+python devtools\live_errors.py --run "uvicorn app.main:app --port 8000 --reload" --root .
+```
+
+macOS (after activating `.venv`):
+
+```bash
+source .venv/bin/activate
+python devtools/live_errors.py --run "uvicorn app.main:app --port 8000 --reload" --root .
+```
+
+The existing pipe mode still works. `python -m uvicorn` is recommended so server output is flushed.
+
+```bash
+# macOS/Linux
+PYTHONUNBUFFERED=1 python -m uvicorn app.main:app --port 8000 2>&1 | python devtools/live_errors.py --pipe --root .
+```
+
+```bat
+:: Windows cmd
+set PYTHONUNBUFFERED=1
+python -m uvicorn app.main:app --port 8000 2>&1 | python devtools\live_errors.py --pipe --root .
+```
+
+Options: `--run "<command>"` (the bridge starts the server), `--view {clean,all}` (`--all` is an alias; clean = errors/warnings only, all = includes normal requests), `--save {clean,raw,none}` (save mode on exit), `--no-menu` (skip menus). With no options, the bridge asks in a console; without a console it defaults to clean view and no save.
+
+When saved, files go to `devtools/live_reports/<YYYYMMDD-HHMMSS>/`: `report.txt`, `summary.json`, and `clean.log` or `raw.log`. On the first save, `devtools/live_reports/.gitignore` is created automatically, and this repository's `.gitignore` also lists `devtools/live_reports/`. Without a console, nothing is saved.
+
+JSON one-line logs are cleaned like text logs. Recognized keys: level (`level`/`levelname`/`severity`/`lvl`), message (`message`/`msg`/`event`), logger (`logger`/`name`), request id (`request_id`/`req_id`/`correlation_id`), `method`, path (`path`/`url`), status (`status`/`status_code`), client IP (`client_ip`/`client`/`ip`/`remote_addr`, falls back to `-`), and exception (`error`/`exc_info`/`exception`/`exc`/`traceback`/`stack`). Secret key values are masked as `[MASKED]`.
+
 `--root` maps error file paths relative to the backend folder. `--studio` sets the studio address and defaults to `http://127.0.0.1:8765`. With the studio running, use `python devtools/live_errors.py --test-notify` to check the connection and map notification.
+
+| Problem | Cause and fix |
+|---|---|
+| `[Errno 2] No such file or directory` / `can't open file` | Wrong working directory or missing file. Run from the project root with `python devtools/live_errors.py ...`, and do not run it from inside the devtools folder. |
+| `python: command not found` (macOS) | `.venv` is not active. Run `source .venv/bin/activate` and try again. |
+| Port already in use | Another program is using the same port. Check with `netstat -ano \| findstr :8000` (Windows) or `lsof -nP -iTCP:8000 -sTCP:LISTEN` (macOS/Linux), then stop it or pick another `--port`. |
+| `Could not import module "app.main"` | Wrong working directory, or an installed `app` package is shadowing your project's `app` folder. Run from the project root; if not needed, `pip uninstall app` and add an empty `app/__init__.py`. |
+| New API does not appear | The server is still running old code. Restart with `--reload`. |
 
 ### Run `logclean` on its own
 

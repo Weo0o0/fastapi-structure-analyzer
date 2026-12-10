@@ -29,6 +29,7 @@ import time
 from collections import Counter, deque
 from dataclasses import asdict, dataclass, field
 from typing import Optional
+from urllib.parse import urlsplit
 
 
 def _setup_console() -> None:
@@ -78,7 +79,7 @@ MASK_PATTERNS = [
     # DB 접속 주소 안의 비밀번호: postgresql://user:비밀번호@host
     (re.compile(r"((?:postgres(?:ql)?|mysql|mariadb|redis|rediss|mongodb(?:\+srv)?|amqp)://[^:\s/@]{1,200}:)([^@\s]{1,500})(@)", re.I), r"\1[MASKED]\3"),
     # Authorization: Bearer xxx / Basic xxx / Token xxx (값 전체)
-    (re.compile(r"(Authorization\s*[:=]\s*(?:Bearer|Basic|Token|Digest)\s+)([^\s'\",;]{1,4000})", re.I), r"\1[MASKED]"),
+    (re.compile(r"(['\"]?Authorization['\"]?\s*[:=]\s*['\"]?(?:Bearer|Basic|Token|Digest)\s+)([^\s'\",;]{1,4000})", re.I), r"\1[MASKED]"),
     # Cookie / Set-Cookie 헤더: 값 부분 전체 (세션 ID가 들어 있음)
     (re.compile(r"((?:Set-)?Cookie\s*:\s*)([^\r\n]{1,4000})", re.I), r"\1[MASKED]"),
     # API 키 헤더: X-API-Key / X-Auth-Token / X-Access-Token
@@ -87,8 +88,8 @@ MASK_PATTERNS = [
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,2000}\.eyJ[A-Za-z0-9_-]{4,8000}\.[A-Za-z0-9_-]{0,2000}"), "[MASKED_JWT]"),
     # key=value / key: value 형태의 비밀값 (쿼리스트링 ?token=... 포함)
     (re.compile(
-        r"((?<![A-Za-z0-9])(?:password|passwd|pwd|pw|secret|client_?secret|api_?key|apikey|access_?token|refresh_?token|id_?token"
-        r"|token|auth_?token|session_?id|sessionid|private_?key|jwt)\s*[=:]\s*['\"]?)([^'\"&\s,;}]{1,4000})",
+        r"((?<![A-Za-z0-9])['\"]?(?:password|passwd|pwd|pw|secret|client_?secret|api_?key|apikey|access_?token|refresh_?token|id_?token"
+        r"|token|auth_?token|session_?id|sessionid|private_?key|jwt)['\"]?\s*[=:]\s*['\"]?)([^'\"&\s,;}]{1,4000})",
         re.I,
     ), r"\1[MASKED]"),
 ]
@@ -113,6 +114,86 @@ def mask_sensitive(text: str, mask_email: Optional[bool] = None) -> tuple[str, b
         out, n = EMAIL_RE.subn(lambda m: m.group(1)[:1] + "***@" + m.group(2), out)
         masked_any = masked_any or n > 0
     return out, masked_any
+
+
+# 키 이름을 단어로 나눠 판정합니다. "monkey"·"keyboard"처럼 글자만 포함한 키는 가리지 않습니다.
+_SECRET_WORDS = {
+    "password", "passwd", "pwd", "pw", "pass", "secret", "token", "key",
+    "credential", "credentials", "auth", "authorization", "authentication",
+    "cookie", "jwt", "bearer", "session",
+}
+# 붙여 쓴 흔한 형태(apikey, accesstoken)는 단어 경계가 없어 목록으로 처리합니다.
+_SECRET_COMPOUNDS = {
+    "apikey", "accesstoken", "refreshtoken", "idtoken", "authtoken",
+    "clientsecret", "privatekey", "secretkey", "accesskey", "sessionid",
+    "userpassword", "newpassword", "oldpassword",
+}
+
+# 소문자로 붙여 쓴 dbpassword·csrftoken 같은 키용. key는 monkey 때문에 넣지 않습니다.
+_SECRET_SUFFIXES = ("password", "passwd", "secret", "credential", "credentials", "token", "apikey")
+
+
+def is_secret_key(key: str) -> bool:
+    """키 이름을 밑줄·하이픈·점·공백·camelCase 경계로 나눠 비밀값 키인지 판정합니다."""
+    name = re.sub(r"[_\-. ]+", " ", str(key))
+    name = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    name = re.sub(r"([A-Z])([A-Z][a-z])", r"\1 \2", name)
+    words = re.findall(r"[A-Za-z0-9]+", name.lower())
+    if any(word in _SECRET_WORDS or word in _SECRET_COMPOUNDS or word.endswith(_SECRET_SUFFIXES) for word in words):
+        return True
+    return "".join(words) in _SECRET_COMPOUNDS
+
+
+MAX_JSON_LINE_BYTES = 64 * 1024
+
+
+def _mask_json_value(value):
+    if isinstance(value, dict):
+        out = {}
+        changed = False
+        for key, item in value.items():
+            if isinstance(key, str) and is_secret_key(key):
+                out[key] = "[MASKED]"
+                changed = True
+            else:
+                out[key], nested_changed = _mask_json_value(item)
+                changed = changed or nested_changed
+        return out, changed
+    if isinstance(value, list):
+        out = []
+        changed = False
+        for item in value:
+            masked, nested_changed = _mask_json_value(item)
+            out.append(masked)
+            changed = changed or nested_changed
+        return out, changed
+    if isinstance(value, str):
+        return mask_sensitive(value)
+    return value, False
+
+
+def mask_line(text: str) -> tuple[str, bool]:
+    """한 줄 로그를 가려 저장해도 안전한 텍스트와 변경 여부로 돌려줍니다."""
+    source = ANSI_RE.sub("", text)
+    line = source.rstrip("\r\n")
+    prefix = ""
+    candidate = line.lstrip()
+    prefix = line[: len(line) - len(candidate)]
+    if not candidate.startswith("{") and "|" in line:
+        split = line.find("|") + 1
+        tail = line[split:]
+        after_pipe = tail.lstrip()
+        if after_pipe.startswith("{"):
+            prefix, candidate = line[:split + len(tail) - len(after_pipe)], after_pipe
+    if candidate.startswith("{") and len(line.encode("utf-8", errors="replace")) <= MAX_JSON_LINE_BYTES:
+        try:
+            value = json.loads(candidate)
+        except (ValueError, TypeError):
+            value = None
+        if isinstance(value, dict):
+            value, changed = _mask_json_value(value)
+            return prefix + json.dumps(value, ensure_ascii=False), changed
+    return mask_sensitive(source)
 
 
 # ---------------------------------------------------------------------------
@@ -173,8 +254,8 @@ DIAGNOSIS_RULES: list[tuple[re.Pattern, str]] = [
      "백엔드 응답이 Nginx 타임아웃을 초과했습니다. 느린 DB 쿼리, 외부 API 대기, 무한 루프 여부를 점검하세요."),
     (re.compile(r"\bCORS\b|Access-Control-Allow-Origin", re.I),
      "브라우저 출처(프로토콜+도메인+포트) 불일치 차단입니다. FastAPI CORSMiddleware의 allow_origins 목록을 확인하세요."),
-    (re.compile(r"Address already in use|Errno 98|Errno 48|WinError 10048", re.I),
-     "이미 다른 프로세스가 해당 포트를 점유 중입니다. `lsof -i :8000`으로 기존 프로세스를 확인해 종료하거나 다른 포트로 실행하세요."),
+    (re.compile(r"Address already in use|Errno 98|Errno 48|Errno 10048|WinError 10048", re.I),
+     "이미 다른 프로세스가 해당 포트를 점유 중입니다. `{0}`으로 기존 프로세스를 확인해 종료하거나 다른 포트로 실행하세요."),
     (re.compile(r"KeyError:\s*(.+)"),
      "딕셔너리에 키({0})가 존재하지 않습니다. `.get()` 기본값 처리 또는 입력 데이터 키 이름을 확인하세요."),
     (re.compile(r"TypeError: .*missing \d+ required positional argument|takes \d+ positional argument"),
@@ -207,6 +288,11 @@ STATUS_DIAGNOSIS = {
 }
 
 
+def port_check_command() -> str:
+    """현재 OS에서 포트를 확인하는 명령을 돌려줍니다."""
+    return "netstat -ano | findstr :8000" if os.name == "nt" else "lsof -i :8000"
+
+
 def diagnose(text: str) -> str:
     """로그 문장에서 원인을 찾아 한글 설명을 돌려줍니다. 못 찾으면 빈 문자열."""
     for pat, template in DIAGNOSIS_RULES:
@@ -214,6 +300,8 @@ def diagnose(text: str) -> str:
         if m:
             groups = [g or "" for g in m.groups()]
             try:
+                if "{0}" in template and not groups:
+                    groups = [port_check_command()]
                 return template.format(*groups)
             except Exception:
                 return template
@@ -254,9 +342,10 @@ MYSQL_ERR_RE = re.compile(r"(?:\[ERROR\]|ERROR\s+\d{4}\s*\([^)]+\):)\s*(.*)$")
 REDIS_ERR_RE = re.compile(r"^\d+:[A-Z]\s+\d+\s+\w+\s+\d{4}\s+[\d:.]+\s+#\s+(.*)$")
 SSH_FAIL_RE = re.compile(r"(?:Failed password|Invalid user)\s+(?:for\s+(?:invalid user\s+)?)?(\S+)(?:.*from\s+([0-9a-fA-F.:]+))?")
 NOISE_LINE_RE = re.compile(
-    r"^(?:INFO\s+sqlalchemy\.engine\.Engine|INFO:\s+(?:Started|Waiting|Application|Uvicorn running|Will watch|Shutting down|Finished)"
+    r"^(?:(?:\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}[,.]\d{3}\s+)?INFO\s+sqlalchemy\.engine(?:\.\w+)?|INFO:\s+(?:Started|Waiting|Application|Uvicorn running|Will watch|Shutting down|Finished)"
     r"|\(Background on this error at:)"
 )
+RELOAD_LINE_RE = re.compile(r"\b(?:StatReload|WatchFiles) detected changes? in (.+?)\. Reloading\.\.\.$")
 
 LIB_PATH_MARKERS = (
     "<frozen",
@@ -513,6 +602,119 @@ class LogCleanerEngine:
                     diagnosis="없는 경로를 연속 조회 중입니다. 디렉터리 스캐닝 또는 잘못된 프론트 API 경로 호출인지 확인하세요.",
                 ))
 
+    def _handle_uvicorn_request(self, ip: str, method: str, path: str, status: int, service: str,
+                                was_masked: bool, request_id: str = "", show_ip: bool = True):
+        req_str = f"{method} {path} → {status} (from {ip})"
+        self.last_request[service] = (req_str, self._now())
+        self._check_security_http(ip, method, path, status, service)
+        extra = [f"클라이언트 IP: {ip}"] if show_ip else []
+        if request_id:
+            extra.append(f"요청 ID: {request_id}")
+
+        if status >= 500:
+            self._emit_event(LogEvent(
+                severity="ERROR", category="API", title=f"서버 오류 {status}: {method} {path}",
+                service=service, extra_lines=extra, masked=was_masked,
+                diagnosis=STATUS_DIAGNOSIS.get(status, ""),
+            ))
+        elif status >= 400:
+            self._emit_event(LogEvent(
+                severity="WARN", category="API", title=f"클라이언트 오류 {status}: {method} {path}",
+                service=service, extra_lines=extra, masked=was_masked,
+                diagnosis=STATUS_DIAGNOSIS.get(status, ""),
+            ))
+        else:
+            self.noise_skipped += 1
+            if self.show_all and self.stream_mode:
+                print(Color.c(f"  [OK] {req_str}", Color.DIM))
+
+    @staticmethod
+    def _first_json_value(obj: dict, keys: tuple[str, ...]):
+        for key in keys:
+            if key in obj and obj[key] is not None:
+                return obj[key]
+        return None
+
+    def _feed_json(self, obj: dict, was_masked: bool, service: str):
+        from loglevel_engine import normalize_level
+
+        raw_level = self._first_json_value(obj, ("level", "levelname", "severity", "lvl"))
+        level = normalize_level(str(raw_level)) if raw_level is not None else None
+        message = self._first_json_value(obj, ("message", "msg", "event"))
+        message = str(message) if message is not None else ""
+        logger = self._first_json_value(obj, ("logger", "name"))
+        logger = str(logger) if logger is not None else service
+        service = logger or service
+        request_id = self._first_json_value(obj, ("request_id", "req_id", "correlation_id"))
+        request_id = str(request_id) if request_id not in (None, "") else ""
+
+        method = self._first_json_value(obj, ("method",))
+        path = self._first_json_value(obj, ("path",))
+        if path is None:
+            url = self._first_json_value(obj, ("url",))
+            if isinstance(url, str):
+                try:
+                    path = urlsplit(url).path or "/"
+                except ValueError:
+                    path = None
+        status_raw = self._first_json_value(obj, ("status", "status_code"))
+        try:
+            status = int(status_raw) if not isinstance(status_raw, bool) else None
+        except (TypeError, ValueError, OverflowError):
+            status = None
+        has_request = isinstance(method, str) and bool(method) and isinstance(path, str) and bool(path) and status is not None
+        has_request_context = isinstance(method, str) and bool(method) and isinstance(path, str) and bool(path)
+
+        if logger.lower().startswith("sqlalchemy.engine") and level in ("INFO", "DEBUG"):
+            self.noise_skipped += 1
+            return
+
+        if has_request_context:
+            ip = self._first_json_value(obj, ("client_ip", "client", "ip", "remote_addr"))
+            ip = str(ip) if ip not in (None, "") else "-"
+            self.last_request[service] = (
+                f"{method} {path} (요청 ID {request_id})" if request_id else f"{method} {path}", self._now()
+            )
+
+        exception = self._first_json_value(obj, ("error", "exc_info", "exception", "exc", "traceback", "stack"))
+        has_traceback = isinstance(exception, str) and (
+            "Traceback (most recent call last):" in exception or 'File "' in exception
+        )
+        if has_traceback:
+            traceback = exception.replace("\\n", "\n")
+            if "Traceback (most recent call last):" not in traceback:
+                traceback = "Traceback (most recent call last):\n" + traceback
+            total_lines = self.total_lines
+            for tb_line in traceback.splitlines():
+                self.feed_line(f"{service} | {tb_line}" if service else tb_line)
+            self.total_lines = total_lines
+            if self.in_tb:
+                if not self.tb_exc_type and message:
+                    self.tb_exc_type = message
+                    self.tb_exc_msg = ""
+                self._flush_traceback()
+
+        if has_request:
+            self._handle_uvicorn_request(ip, method, path, status, service, was_masked,
+                                         request_id=request_id, show_ip=self._first_json_value(
+                                             obj, ("client_ip", "client", "ip", "remote_addr")) not in (None, ""))
+            return
+
+        if has_traceback:
+            return
+
+        if level in ("ERROR", "CRITICAL"):
+            self._emit_event(LogEvent(
+                severity="CRIT" if level == "CRITICAL" else "ERROR", category="API",
+                title=(message or "로그 오류")[:160], service=service, masked=was_masked,
+            ))
+        elif level == "WARNING" and diagnose(message):
+            self._emit_event(LogEvent(
+                severity="WARN", category="API", title=message[:160], service=service, masked=was_masked,
+            ))
+        else:
+            self.noise_skipped += 1
+
     def feed_line(self, raw_line: str):
         self.total_lines += 1
         line = ANSI_RE.sub("", raw_line.rstrip("\r\n"))
@@ -522,7 +724,28 @@ class LogCleanerEngine:
         if m_doc:
             service, line = m_doc.group(1), m_doc.group(2)
 
+        if line.startswith("{") and len(line.encode("utf-8", errors="replace")) <= MAX_JSON_LINE_BYTES:
+            try:
+                json_obj = json.loads(line)
+            except (ValueError, TypeError):
+                json_obj = None
+            if isinstance(json_obj, dict):
+                if self.in_tb:
+                    self._flush_traceback()
+                masked_line, was_masked = mask_line(line)
+                json_obj = json.loads(masked_line)
+                self._feed_json(json_obj, was_masked, service)
+                return
+
         line, was_masked = mask_sensitive(line)
+
+        reload_match = RELOAD_LINE_RE.search(line)
+        if reload_match:
+            if self.in_tb:
+                self._flush_traceback()
+            changed = reload_match.group(1).strip(" '\"")
+            print(Color.c(f"  [RELOAD] 코드 변경 감지: {changed} → 서버 재시작", Color.DIM))
+            return
 
         if CARET_NOISE_RE.match(line):
             self.noise_skipped += 1
@@ -609,27 +832,7 @@ class LogCleanerEngine:
         m_uv = UVICORN_REQ_RE.match(stripped)
         if m_uv:
             ip, method, path, status_s = m_uv.groups()
-            status = int(status_s)
-            req_str = f"{method} {path} → {status} (from {ip})"
-            self.last_request[service] = (req_str, self._now())
-            self._check_security_http(ip, method, path, status, service)
-
-            if status >= 500:
-                self._emit_event(LogEvent(
-                    severity="ERROR", category="API", title=f"서버 오류 {status}: {method} {path}",
-                    service=service, extra_lines=[f"클라이언트 IP: {ip}"], masked=was_masked,
-                    diagnosis=STATUS_DIAGNOSIS.get(status, ""),
-                ))
-            elif status >= 400:
-                self._emit_event(LogEvent(
-                    severity="WARN", category="API", title=f"클라이언트 오류 {status}: {method} {path}",
-                    service=service, extra_lines=[f"클라이언트 IP: {ip}"], masked=was_masked,
-                    diagnosis=STATUS_DIAGNOSIS.get(status, ""),
-                ))
-            else:
-                self.noise_skipped += 1
-                if self.show_all and self.stream_mode:
-                    print(Color.c(f"  [OK] {req_str}", Color.DIM))
+            self._handle_uvicorn_request(ip, method, path, int(status_s), service, was_masked)
             return
 
         m_ng_acc = NGINX_ACCESS_RE.match(stripped)
