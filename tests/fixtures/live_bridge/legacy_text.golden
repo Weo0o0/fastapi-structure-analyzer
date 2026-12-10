@@ -1,0 +1,18 @@
+
+[ERROR:API] 서버 오류 500: POST /books
+  참고: 클라이언트 IP: 127.0.0.1
+  진단: 백엔드 코드에서 예외가 터졌습니다. 바로 위/아래의 Traceback 위치(파일:줄)를 확인하세요.
+
+[ERROR:PYTHON] sqlalchemy.exc.IntegrityError: (sqlite3.IntegrityError) UNIQUE constraint failed: books.isbn
+  요청: POST /books → 500 (from 127.0.0.1)
+  위치: /proj/app/services/book_service.py:25 in create_book
+  코드: db.commit()
+  참고: [SQL: INSERT INTO books (title, isbn, author_id) VALUES (?, ?, ?)]
+  참고: 라이브러리/시스템 프레임 1개 숨김
+  진단: 고유(UNIQUE) 제약 위반 또는 NOT NULL/외래키(FK) 제약 위반입니다. 중복 데이터 삽입이나 참조 ID 존재 여부를 확인하세요.
+
+========================================================================
+  📊 로그 정제 & 보안 이상 징후 요약 리포트
+========================================================================
+  처리 줄: 12줄 | 노이즈 제거: 4줄 | 핵심 이슈: 2종 (총 2건 압축) | 민감정보 마스킹: 0건
+========================================================================

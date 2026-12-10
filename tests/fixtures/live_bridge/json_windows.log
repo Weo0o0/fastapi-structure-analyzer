@@ -1,0 +1,8 @@
+{"time": "2026-12-10T08:51:52.490+00:00", "level": "INFO", "logger": "app.request", "message": "요청 처리", "request_id": "FAKE-request-ok", "method": "GET", "path": "/books/1", "status": 200}
+{"level": "INFO", "logger": "app.request", "message": "요청 처리", "method": "GET", "path": "/books/abc", "status": 422}
+{"level": "INFO", "logger": "app.request", "message": "요청 처리", "method": "GET", "path": "/missing", "status": 404}
+{"level": "ERROR", "logger": "app.request", "message": "처리하지 못한 오류", "request_id": "FAKE-request-boom", "method": "GET", "path": "/boom", "error": "Traceback (most recent call last):\n  File \"C:\\proj\\app\\main.py\", line 31, in boom\n    return {\"r\": ratio(1, 0)}\n  File \"C:\\proj\\app\\services\\calc.py\", line 2, in ratio\n    return a / b\nZeroDivisionError: division by zero"}
+{"level": "INFO", "logger": "app.request", "message": "요청 처리", "request_id": "FAKE-request-boom", "method": "GET", "path": "/boom", "status": 500}
+{"level": "INFO", "logger": "app.request", "message": "요청 처리", "method": "GET", "path": "/missing-2", "status": 404}
+{"level": "INFO", "logger": "app.request", "message": "요청 처리", "method": "GET", "path": "/missing-3", "status": 404}
+{"level": "INFO", "logger": "app.request", "message": "요청 처리", "method": "GET", "path": "/missing-4", "status": 404}
