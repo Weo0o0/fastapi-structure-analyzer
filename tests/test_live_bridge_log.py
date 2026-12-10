@@ -47,6 +47,13 @@ class LiveBridgeJsonTests(unittest.TestCase):
             self.assertEqual(python_events[0].request_ctx, "GET /boom (요청 ID FAKE-request-boom)")
             self.assertEqual(sum(1 for e in engine.events_by_sig.values() if e.title == "처리하지 못한 오류"), 0)
 
+    def test_json_traceback_location_maps_to_studio_file(self):
+        for fixture in ("json_posix.log", "json_windows.log"):
+            engine = parse_fixture(fixture)
+            event = next(e for e in engine.events_by_sig.values() if e.category == "PYTHON")
+            self.assertEqual(live_errors.normalize_error_location(event.location, Path("/proj"))[:2],
+                             ("app/services/calc.py", 2))
+
     def test_traceback_json_does_not_consume_following_requests(self):
         engine = parse_fixture("json_posix.log", threshold=4)
         self.assertTrue(any(e.title == "서버 오류 500: GET /boom" for e in engine.events_by_sig.values()))
