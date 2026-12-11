@@ -649,7 +649,7 @@ def _test_file(rel: str) -> bool:
 
 
 def _rule_fail(rule: str, stage: str, file: str, e: BaseException) -> dict[str, str]:
-    return {"rule": rule, "stage": stage, "file": file or "", "error": f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"}
+    return {"rule": rule, "stage": stage, "file": file or "", "error": audit_engine._format_rule_error(e)}
 
 
 def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any]) -> list[dict[str, str]]:

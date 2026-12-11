@@ -633,3 +633,98 @@ class LogAlertIpSplitTests(unittest.TestCase):
                 by_kind.setdefault(kind, set()).add(e.source_ip)
             for kind, ips in by_kind.items():
                 self.assertLessEqual(len(ips), 1, (name, kind, ips))
+
+
+class SecurityFixRegressionTests(unittest.TestCase):
+    def test_rule_error_hides_unix_and_windows_absolute_paths(self):
+        def boom_unix(ctx):
+            raise PermissionError("[Errno 13] Permission denied: '/Users/alice/private/alembic.ini'")
+
+        def boom_win(ctx):
+            raise PermissionError(r"[Errno 13] Permission denied: 'C:\Users\alice\private\alembic.ini'")
+
+        with mock.patch.object(audit_rules_kisa, "RULES", (boom_unix,)):
+            unix = _audit_files({"app/a.py": "def f():\n    return 1\n"})
+        self.assertEqual(unix["rule_errors"][0]["error"], "PermissionError: [Errno 13] Permission denied: '<경로>'")
+        self.assertNotIn("/Users/alice", unix["rule_errors"][0]["error"])
+        self.assertNotIn("alembic.ini", unix["rule_errors"][0]["error"])
+
+        with mock.patch.object(audit_rules_kisa, "RULES", (boom_win,)):
+            win = _audit_files({"app/a.py": "def f():\n    return 1\n"})
+        self.assertEqual(win["rule_errors"][0]["error"], "PermissionError: [Errno 13] Permission denied: '<경로>'")
+        self.assertNotIn(r"C:\Users", win["rule_errors"][0]["error"])
+        self.assertNotIn("alice", win["rule_errors"][0]["error"])
+
+        direct = audit_rules_kisa._rule_fail(
+            "SEC-001", "kisa", "alembic.ini",
+            PermissionError("[Errno 13] Permission denied: '/Users/alice/private/alembic.ini'\nsecond line /tmp/secret"),
+        )
+        self.assertEqual(direct["error"], "PermissionError: [Errno 13] Permission denied: '<경로>'")
+        self.assertNotIn("second line", direct["error"])
+        self.assertEqual(
+            audit_engine._format_rule_error(PermissionError(r"denied C:\Users\alice\secret.ini")),
+            "PermissionError: denied <경로>",
+        )
+
+    def test_rule_fail_truncates_error_to_160(self):
+        rec = audit_rules_kisa._rule_fail("SEC-013", "kisa", "app/a.py", RuntimeError("Y" * 400))
+        self.assertEqual(rec["error"], "RuntimeError: " + "Y" * 146)
+        self.assertEqual(len(rec["error"]), 160)
+
+    def test_json_log_control_chars_in_ip_stay_out_of_source_ip_and_signature(self):
+        bad = "10.0.0.1\nEVIL\x1b[31m"
+        lines = [
+            json.dumps({
+                "level": "INFO",
+                "method": "POST",
+                "path": "/auth/token",
+                "status": 401,
+                "client_ip": bad,
+            }) + "\n"
+            for _ in range(4)
+        ]
+        eng = LogAlertIpSplitTests._run(lines)
+        evs = [e for e in eng.events_by_sig.values() if e.severity == "SEC" and "401 인증 실패 급증" in e.title]
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0].source_ip, "")
+        self.assertEqual(evs[0].signature(), LogAlertIpSplitTests._old_signature(evs[0]))
+        self.assertNotIn("EVIL", evs[0].signature())
+        self.assertNotIn("\n", evs[0].signature())
+        self.assertNotIn("\x1b", evs[0].signature())
+        self.assertNotIn("EVIL", evs[0].title)
+        self.assertNotIn("\x1b", evs[0].title)
+        for extra in evs[0].extra_lines:
+            self.assertNotIn("EVIL", extra)
+            self.assertNotIn("\n", extra)
+            self.assertNotIn("\x1b", extra)
+
+        clean = [
+            json.dumps({
+                "level": "INFO",
+                "method": "POST",
+                "path": "/auth/token",
+                "status": 401,
+                "client_ip": "10.0.0.1",
+            }) + "\n"
+            for _ in range(4)
+        ]
+        ok = LogAlertIpSplitTests._run(clean)
+        good = [e for e in ok.events_by_sig.values() if e.severity == "SEC" and "401 인증 실패 급증" in e.title]
+        self.assertEqual(len(good), 1)
+        self.assertEqual(good[0].source_ip, "10.0.0.1")
+        self.assertTrue(good[0].signature().endswith("|10.0.0.1"))
+
+        missing = [
+            json.dumps({
+                "level": "INFO",
+                "method": "GET",
+                "path": "/missing",
+                "status": 404,
+            }) + "\n"
+            for _ in range(4)
+        ]
+        bare = LogAlertIpSplitTests._run(missing)
+        no_ip = [e for e in bare.events_by_sig.values() if not e.source_ip]
+        self.assertGreaterEqual(len(no_ip), 1)
+        for ev in no_ip:
+            self.assertEqual(ev.signature(), LogAlertIpSplitTests._old_signature(ev))

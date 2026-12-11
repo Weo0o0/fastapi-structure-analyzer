@@ -52,8 +52,14 @@ def grade_for(score: int) -> str:
     return GRADE_BANDS[-1]["grade"]
 
 
-def _format_rule_error(exc: Exception) -> str:
+_RULE_ABS_PATH = re.compile(
+    r"""(['"])(?:[A-Za-z]:[\\/]|/)(?:(?!\1).)*\1|(?<![\w.\\/-])(?:[A-Za-z]:[\\/]|/)[^\s'"]+"""
+)
+
+
+def _format_rule_error(exc: BaseException) -> str:
     first = str(exc).splitlines()[0] if str(exc) else ""
+    first = _RULE_ABS_PATH.sub(lambda m: f"{m.group(1)}<경로>{m.group(1)}" if m.group(1) else "<경로>", first)
     return f"{type(exc).__name__}: {first}"[:160]
 
 

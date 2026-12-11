@@ -678,7 +678,13 @@ class LogCleanerEngine:
 
         if has_request_context:
             ip = self._first_json_value(obj, ("client_ip", "client", "ip", "remote_addr"))
-            ip = str(ip) if ip not in (None, "") else "-"
+            if ip in (None, ""):
+                ip = "-"
+            else:
+                ip = str(ip)
+                # source_ip·서명·출력에 제어문자·ANSI가 들어가지 않게 IP 글자만 허용
+                if len(ip) > 64 or any(c not in "0123456789abcdefABCDEF.:" for c in ip):
+                    ip = ""
             self.last_request[service] = (
                 f"{method} {path} (요청 ID {request_id})" if request_id else f"{method} {path}", self._now()
             )
