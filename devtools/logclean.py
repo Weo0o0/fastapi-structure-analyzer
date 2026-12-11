@@ -397,10 +397,14 @@ class LogEvent:
     masked: bool = False
     count: int = 1
     first_seen: float = field(default_factory=time.time)
+    source_ip: str = ""
 
     def signature(self) -> str:
         norm_title = re.sub(r"\b\d+\b", "<N>", self.title)[:140]
-        return f"{self.category}|{self.location}|{norm_title}"
+        sig = f"{self.category}|{self.location}|{norm_title}"
+        if self.source_ip:
+            sig = f"{sig}|{self.source_ip}"
+        return sig
 
     def to_dict(self) -> dict:
         """--json 출력용 딕셔너리"""
@@ -576,6 +580,7 @@ class LogCleanerEngine:
                 service=service,
                 extra_lines=[f"출발지 IP: {ip}"],
                 diagnosis="외부 스캐너가 설정파일(.env/.git)이나 취약점 경로를 탐색 중입니다. 200 OK 응답이 없는지 확인하고 반복 IP를 차단하세요.",
+                source_ip=ip,
             ))
 
         win = int(self.sec_window)
@@ -589,6 +594,7 @@ class LogCleanerEngine:
                     title=f"401 인증 실패 급증 ({ip} — 최근 {win}초 동안 {cnt}회)",
                     service=service,
                     diagnosis="동일 IP에서 로그인/토큰 인증 실패가 급증했습니다. 계정 대입(Brute Force) 공격 가능성이 높습니다.",
+                    source_ip=ip,
                 ))
         elif status == 404:
             self.sec_404_by_ip[ip] += 1
@@ -600,6 +606,7 @@ class LogCleanerEngine:
                     title=f"404 Not Found 급증 ({ip} — 최근 {win}초 동안 {cnt}회)",
                     service=service,
                     diagnosis="없는 경로를 연속 조회 중입니다. 디렉터리 스캐닝 또는 잘못된 프론트 API 경로 호출인지 확인하세요.",
+                    source_ip=ip,
                 ))
 
     def _handle_uvicorn_request(self, ip: str, method: str, path: str, status: int, service: str,
@@ -671,7 +678,13 @@ class LogCleanerEngine:
 
         if has_request_context:
             ip = self._first_json_value(obj, ("client_ip", "client", "ip", "remote_addr"))
-            ip = str(ip) if ip not in (None, "") else "-"
+            if ip in (None, ""):
+                ip = "-"
+            else:
+                ip = str(ip)
+                # source_ip·서명·출력에 제어문자·ANSI가 들어가지 않게 IP 글자만 허용
+                if len(ip) > 64 or any(c not in "0123456789abcdefABCDEF.:" for c in ip):
+                    ip = ""
             self.last_request[service] = (
                 f"{method} {path} (요청 ID {request_id})" if request_id else f"{method} {path}", self._now()
             )
@@ -876,6 +889,7 @@ class LogCleanerEngine:
                 severity=sev, category="LINUX",
                 title=f"SSH 로그인 실패 (계정: {user}, IP: {ip})",
                 service=service or "sshd", masked=was_masked,
+                source_ip=ip,
             ))
             return
 

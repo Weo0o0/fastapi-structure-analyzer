@@ -150,7 +150,7 @@ Pattern-based findings can be false positives and require human review. Suspecte
 
 ## 10. Running tests
 
-The repository suite uses `unittest`; each sample's functional tests use `pytest`. The current repository suite has 471 tests.
+The repository suite uses `unittest`; each sample's functional tests use `pytest`. The current repository suite has 516 tests.
 
 ### Live error bridge
 

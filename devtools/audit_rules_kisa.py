@@ -72,15 +72,160 @@ def _expr_tainted(node: ast.AST, tainted: set[str], san: tuple[str, ...] = ()) -
     return bool(names_in(node) & tainted)
 
 
-def _fully_sanitized(node: ast.AST, tainted: set[str], sanitizer: str) -> bool:
-    if not names_in(node) & tainted:
-        return True
+def _fully_sanitized(node: ast.AST, tainted: set[str], sanitizer: str, sanitized_vars: set[str] | None = None) -> bool:
+    safe_vars = sanitized_vars or set()
     if isinstance(node, ast.Call) and _call_name(node).endswith(sanitizer):
         return True
     if isinstance(node, (ast.BinOp, ast.BoolOp, ast.JoinedStr, ast.Tuple, ast.List)):
-        children = node.values if isinstance(node, (ast.BoolOp, ast.JoinedStr, ast.Tuple, ast.List)) else (node.left, node.right)
-        return all(_fully_sanitized(v.value if isinstance(v,ast.FormattedValue) else v,tainted,sanitizer) for v in children)
+        children = node.elts if isinstance(node, (ast.Tuple, ast.List)) else node.values if isinstance(node, (ast.BoolOp, ast.JoinedStr)) else (node.left, node.right)
+        return all(_fully_sanitized(v.value if isinstance(v, ast.FormattedValue) else v, tainted, sanitizer, safe_vars) for v in children)
+    # 오염 변수가 없으면 검증 완료가 아니라, 상수·이미 막은 변수만 안전한 조각입니다.
+    if not names_in(node) & tainted:
+        if isinstance(node, ast.Constant):
+            return True
+        if isinstance(node, ast.Name) and node.id in safe_vars:
+            return True
+        return False
     return False
+
+
+_REQ_CALLS = {"json", "body", "form", "stream"}
+_REQ_ATTRS = {"query_params", "path_params", "headers", "cookies"}
+
+
+def _request_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    out: set[str] = set()
+    for arg in [*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs]:
+        if re.search(r"\bRequest\b", _text(arg.annotation)):
+            out.add(arg.arg)
+    return out
+
+
+def _unwrap(node: ast.AST) -> ast.AST:
+    while isinstance(node, ast.Await):
+        node = node.value
+    return node
+
+
+def _is_request_name(node: ast.AST, reqs: set[str]) -> bool:
+    node = _unwrap(node)
+    return isinstance(node, ast.Name) and node.id in reqs
+
+
+def _is_request_extract(node: ast.AST, reqs: set[str]) -> bool:
+    """Request 객체 자체·app·state는 제외하고, 요청에서 꺼낸 값만 오염으로 봅니다."""
+    node = _unwrap(node)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+        if node.func.attr in _REQ_CALLS and _is_request_name(node.func.value, reqs):
+            return True
+        if _is_request_extract(node.func.value, reqs):
+            return True
+    if isinstance(node, ast.Attribute):
+        if node.attr in _REQ_ATTRS and _is_request_name(node.value, reqs):
+            return True
+        base = _unwrap(node.value)
+        if node.attr in {"path", "query", "hostname"} and isinstance(base, ast.Attribute) and base.attr == "url" and _is_request_name(base.value, reqs):
+            return True
+        if node.attr == "url" and _is_request_name(node.value, reqs):
+            return True
+        if node.attr not in {"app", "state"} and _is_request_extract(node.value, reqs):
+            return True
+    if isinstance(node, ast.Subscript) and _is_request_extract(node.value, reqs):
+        return True
+    return False
+
+
+def _cmd_expr_tainted(node: ast.AST | None, tainted: set[str], reqs: set[str], san: tuple[str, ...] = ("shlex.quote",)) -> bool:
+    if node is None:
+        return False
+    if isinstance(node, ast.Await):
+        return _is_request_extract(node, reqs) or _cmd_expr_tainted(node.value, tainted, reqs, san)
+    if _is_request_extract(node, reqs):
+        return True
+    if isinstance(node, ast.JoinedStr):
+        return any(_cmd_expr_tainted(v.value, tainted, reqs, san) for v in node.values if isinstance(v, ast.FormattedValue))
+    if isinstance(node, ast.BinOp):
+        return _cmd_expr_tainted(node.left, tainted, reqs, san) or _cmd_expr_tainted(node.right, tainted, reqs, san)
+    if isinstance(node, ast.Call):
+        name = _text(node.func)
+        if any(name.endswith(s) for s in san) or name.endswith(("html.escape", "markupsafe.escape", "escape", "shlex.quote", "ipaddress.ip_address", "secure_filename", "os.path.basename")):
+            return False
+        if any(_cmd_expr_tainted(a, tainted, reqs, san) for a in node.args):
+            return True
+        if any(k.value is not None and _cmd_expr_tainted(k.value, tainted, reqs, san) for k in node.keywords):
+            return True
+        return bool(names_in(node.func) & tainted)
+    if isinstance(node, ast.Attribute) and node.attr == "name" and ".name" in san:
+        return False
+    if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript)):
+        if isinstance(node, ast.Name) and node.id in reqs:
+            return False
+        return bool(names_in(node) & tainted) or (
+            isinstance(node, (ast.Attribute, ast.Subscript)) and _cmd_expr_tainted(node.value, tainted, reqs, san)
+        )
+    return bool(names_in(node) & tainted)
+
+
+def _origin_of(node: ast.AST, origins: dict[str, str], reqs: set[str]) -> str:
+    if _is_request_extract(node, reqs) or (isinstance(node, ast.Await) and _is_request_extract(node, reqs)):
+        text = _text(_unwrap(node))
+        for call in ("json", "body", "form", "stream"):
+            if f".{call}" in text:
+                return f"request.{call}()"
+        for attr in ("query_params", "path_params", "headers", "cookies"):
+            if attr in text:
+                return f"request.{attr}"
+        if "url" in text:
+            return "request.url"
+        return text
+    for name in names_in(node):
+        if name in origins:
+            return origins[name]
+    return ""
+
+
+def _command_taint(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[str], dict[str, str], set[str], set[str]]:
+    tainted = set(_raw_tainted_params(fn))
+    origins = {name: f"매개변수 {name}" for name in tainted}
+    reqs = _request_params(fn)
+    static_or_safe: set[str] = set()
+    for _ in range(8):
+        added: set[str] = set()
+        for n in ast.walk(fn):
+            if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None:
+                value = n.value
+                targets = [t.id for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)]
+                if isinstance(_unwrap(value), ast.Name) and _unwrap(value).id in reqs:
+                    reqs.update(targets)
+                    continue
+                if _cmd_expr_tainted(value, tainted, reqs):
+                    for t in targets:
+                        if t not in tainted:
+                            added.add(t)
+                            origins[t] = _origin_of(value, origins, reqs) or origins.get(t, "")
+                    tainted.update(targets)
+                    static_or_safe.difference_update(targets)
+                else:
+                    static_or_safe.difference_update(targets)
+                    if isinstance(_unwrap(value), ast.Constant) or (isinstance(value, ast.Name) and value.id in static_or_safe):
+                        static_or_safe.update(targets)
+                    elif _fully_sanitized(value, tainted, "shlex.quote", static_or_safe) and (names_in(value) & tainted or names_in(value) & static_or_safe):
+                        static_or_safe.update(targets)
+            elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and _cmd_expr_tainted(n.value, tainted, reqs):
+                if n.target.id not in tainted:
+                    added.add(n.target.id)
+                    origins[n.target.id] = _origin_of(n.value, origins, reqs)
+                tainted.add(n.target.id)
+            elif isinstance(n, (ast.For, ast.AsyncFor)) and _cmd_expr_tainted(n.iter, tainted, reqs):
+                for t in ast.walk(n.target):
+                    if isinstance(t, ast.Name):
+                        if t.id not in tainted:
+                            added.add(t.id)
+                            origins[t.id] = _origin_of(n.iter, origins, reqs)
+                        tainted.add(t.id)
+        if not added:
+            break
+    return tainted, origins, static_or_safe, reqs
 
 
 def _is_route(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -95,8 +240,8 @@ def _call_name(node: ast.Call) -> str:
     return _text(node.func)
 
 
-def _emit(ctx: Any, rid: str, severity: str, title: str, line: int, risk: str, func: str | None = None, fix: str | None = None):
-    ctx.add_finding(rid, severity, "SECURITY", title, ctx.rel, line, ctx.lines[line - 1] if 0 < line <= len(ctx.lines) else "", risk, fix or FIX_EXAMPLES[rid], what=WHAT[rid])
+def _emit(ctx: Any, rid: str, severity: str, title: str, line: int, risk: str, func: str | None = None, fix: str | None = None, what: str | None = None):
+    ctx.add_finding(rid, severity, "SECURITY", title, ctx.rel, line, ctx.lines[line - 1] if 0 < line <= len(ctx.lines) else "", risk, fix or FIX_EXAMPLES[rid], what=what if what is not None else WHAT[rid])
 
 
 def _is_dynamic_sql_expr(
@@ -336,10 +481,26 @@ def _rule_upload(ctx: Any) -> None:
             _emit(ctx,"SEC-012",sev,f"업로드 검증 누락 의심 — {'·'.join(miss)} ({fn.name})",fn.lineno,"업로드 파일의 형식과 크기를 확인하지 않고 저장합니다.")
 
 
+def _cmd_what(arg: ast.AST, origins: dict[str, str], reqs: set[str], tainted: set[str]) -> str:
+    bits: list[str] = []
+    direct = _origin_of(arg, origins, reqs)
+    if direct:
+        bits.append(direct)
+    for name in sorted(names_in(arg)):
+        if name in origins and origins[name]:
+            bits.append(origins[name])
+        elif name in tainted:
+            bits.append(f"매개변수 {name}")
+    if not bits:
+        bits.append(_text(arg) or "동적 명령")
+    uniq = list(dict.fromkeys(bits))
+    return WHAT["SEC-013"] + " 출처: " + ", ".join(uniq)
+
+
 def _rule_command(ctx: Any) -> None:
     constants={t.id for n in ctx.tree.body if isinstance(n,ast.Assign) and isinstance(n.value,ast.Constant) and isinstance(n.value.value,str) for t in n.targets if isinstance(t,ast.Name)}
     for fn in _functions(ctx.tree):
-        tainted=_tainted_params(fn)
+        tainted, origins, safe_vars, reqs = _command_taint(fn)
         for n in ast.walk(fn):
             if not isinstance(n,ast.Call): continue
             name=_call_name(n); short=name.split(".")[-1]
@@ -349,22 +510,47 @@ def _rule_command(ctx: Any) -> None:
             arg=n.args[0]
             if isinstance(arg,ast.List): continue
             if (isinstance(arg,ast.Constant) and isinstance(arg.value,str)) or (isinstance(arg,ast.Name) and arg.id in constants): continue
-            if _fully_sanitized(arg,tainted,"shlex.quote"): continue
-            if _expr_tainted(arg,tainted,("shlex.quote",)):
-                _emit(ctx,"SEC-013","CRITICAL",f"OS 명령어 삽입 의심 — 입력이 명령에 포함됩니다 ({fn.name})",n.lineno,"입력 문자열이 셸 명령의 일부로 실행될 수 있습니다.")
-            elif not isinstance(arg,ast.Constant):
-                _emit(ctx,"SEC-013","HIGH",f"OS 명령어 삽입 의심 — 동적 명령을 셸로 실행합니다 ({fn.name})",n.lineno,"동적으로 만든 셸 명령은 안전성을 확인하기 어렵습니다.")
+            if isinstance(arg, ast.JoinedStr) and not any(isinstance(v, ast.FormattedValue) for v in arg.values):
+                continue
+            # shortcut: 지역 이름에 고정 문자열만 담은 경우는 이전처럼 건너뛰며, 대입 값을 더 넓게 보려면 상수 추적을 확장합니다.
+            if isinstance(arg, ast.Name) and arg.id in safe_vars and arg.id not in tainted:
+                continue
+            if (names_in(arg) & tainted or names_in(arg) & safe_vars) and _fully_sanitized(arg, tainted, "shlex.quote", safe_vars):
+                continue
+            if isinstance(arg, ast.Call) and _call_name(arg).endswith("shlex.quote"):
+                continue
+            what = _cmd_what(arg, origins, reqs, tainted)
+            if _cmd_expr_tainted(arg, tainted, reqs, ("shlex.quote",)):
+                _emit(ctx,"SEC-013","CRITICAL",f"OS 명령어 삽입 의심 — 입력이 명령에 포함됩니다 ({fn.name})",n.lineno,"입력 문자열이 셸 명령의 일부로 실행될 수 있습니다.", what=what)
+            elif not isinstance(arg, ast.Constant):
+                _emit(ctx,"SEC-013","HIGH",f"OS 명령어 삽입 의심 — 동적 명령을 셸로 실행합니다 ({fn.name})",n.lineno,"동적으로 만든 셸 명령은 안전성을 확인하기 어렵습니다.", what=what)
 
 
-def _rule_auth(root: Path, proj: dict[str,Any], add: Callable[...,Any]) -> None:
+def _sec014_title(ep: dict[str, Any], fn: str) -> str:
+    reason = ep.get("level_reason")
+    evidence = ep.get("auth_evidence")
+    basis = ""
+    if reason:
+        basis = str(reason)
+    elif evidence:
+        basis = ", ".join(str(x) for x in evidence) if isinstance(evidence, (list, tuple, set)) else str(evidence)
+    if basis:
+        return f"부적절한 인가 의심 — 로그인 확인({basis})은 하지만 '내 것인지'는 확인하지 않습니다 ({fn})"
+    return f'부적절한 인가 의심 — 로그인만 확인하고 "내 것인지"는 확인하지 않습니다 ({fn})'
+
+
+def _rule_auth(root: Path, proj: dict[str,Any], add: Callable[...,Any], errors: list[dict[str, str]] | None = None) -> None:
     try:
         import auth_matrix
         matrix=auth_matrix.analyze_auth_matrix(root).get("endpoints",[])
-    except Exception: return
+    except Exception as e:
+        if errors is not None:
+            errors.append(_rule_fail("_rule_auth", "kisa", "", e))
+        return
     for ep in matrix:
         path=ep.get("full_path",""); method=ep.get("method",""); fn=ep.get("func_name","")
         if method in ("GET","PUT","PATCH","DELETE") and "{" in path and (ep.get("level")=="AUTH_REQUIRED" or 401 in ep.get("error_codes",[])) and not ep.get("has_owner_guard") and not ep.get("role_deps"):
-            add("SEC-014","HIGH","SECURITY",f'부적절한 인가 의심 — 로그인만 확인하고 "내 것인지"는 확인하지 않습니다 ({fn})',ep["file"],ep["line"],f"def {fn}","인증만으로는 사용자가 요청한 자료의 소유권이 보장되지 않습니다.",FIX_EXAMPLES["SEC-014"],what=WHAT["SEC-014"])
+            add("SEC-014","HIGH","SECURITY",_sec014_title(ep, fn),ep["file"],ep["line"],f"def {fn}","인증만으로는 사용자가 요청한 자료의 소유권이 보장되지 않습니다.",FIX_EXAMPLES["SEC-014"],what=WHAT["SEC-014"])
     for rel,tree,lines in _parse_project(root,proj):
         for fn in _functions(tree):
             src=ast.get_source_segment("\n".join(lines),fn) or ""
@@ -462,7 +648,12 @@ def _test_file(rel: str) -> bool:
     return audit_engine._is_test_or_tool_file(rel)
 
 
-def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any]) -> None:
+def _rule_fail(rule: str, stage: str, file: str, e: BaseException) -> dict[str, str]:
+    return {"rule": rule, "stage": stage, "file": file or "", "error": audit_engine._format_rule_error(e)}
+
+
+def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any]) -> list[dict[str, str]]:
+    errors: list[dict[str, str]] = []
     root=root.resolve()
     parsed = list(_parse_project(root, proj))
     safe_by_module: dict[str, set[str]] = {}
@@ -491,9 +682,12 @@ def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any])
         ctx=SimpleNamespace(rel=rel,tree=tree,lines=lines,add_finding=add_finding,safe_path_helpers=imported_helpers)
         for rule in RULES:
             try: rule(ctx)
-            except Exception: continue
-    try: _rule_auth(root,proj,add_finding)
-    except Exception: pass
+            except Exception as e:
+                errors.append(_rule_fail(getattr(rule, "__name__", "rule"), "kisa", rel, e))
+                continue
+    try: _rule_auth(root,proj,add_finding, errors)
+    except Exception as e:
+        errors.append(_rule_fail("_rule_auth", "kisa", "", e))
     try:
         for dirpath,dirnames,filenames in os.walk(root):
             dirnames[:]=[d for d in dirnames if d not in codemap.IGNORE_DIRS and not d.startswith(".") and not d.endswith(".egg-info") and not (Path(dirpath)/d).is_symlink() and codemap._inside_root(Path(dirpath)/d,root)]
@@ -503,15 +697,19 @@ def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any])
             for filename in filenames:
                 if not filename.endswith(".ini") or depth>3: continue
                 path=Path(dirpath)/filename
+                rel_ini = ""
                 try:
                     if not path.is_file() or not codemap._inside_root(path,root) or path.stat().st_size>1_000_000: continue
                     rel_ini = path.resolve().relative_to(root).as_posix()
                     if _test_file(rel_ini) or Path(rel_ini).parts[0] == "tools": continue
                     ini_lines = path.read_text(encoding="utf-8",errors="replace").splitlines()
-                except OSError:
+                    for lineno,line in enumerate(ini_lines,1):
+                        m=re.search(r"^\s*sqlalchemy\.url\s*=\s*([^\s:]+://[^:/\s]+:([^@\s]+)@\S*)",line,re.I)
+                        if m and not re.search(r"%\(|\$\{",m.group(2)) and not audit_engine._is_placeholder_secret(m.group(1)):
+                            add_finding("SEC-001","CRITICAL","SECURITY","DB 접속 주소에 비밀번호 직접 포함",rel_ini,lineno,line,"DB 접속 URI의 비밀번호가 설정 파일에 평문으로 포함되어 있습니다.",FIX_EXAMPLES["SEC-001"],what=WHAT["SEC-001"])
+                except Exception as e:
+                    errors.append(_rule_fail("SEC-001", "kisa", rel_ini, e))
                     continue
-                for lineno,line in enumerate(ini_lines,1):
-                    m=re.search(r"^\s*sqlalchemy\.url\s*=\s*([^\s:]+://[^:/\s]+:([^@\s]+)@\S*)",line,re.I)
-                    if m and not re.search(r"%\(|\$\{",m.group(2)) and not audit_engine._is_placeholder_secret(m.group(1)):
-                        add_finding("SEC-001","CRITICAL","SECURITY","DB 접속 주소에 비밀번호 직접 포함",rel_ini,lineno,line,"DB 접속 URI의 비밀번호가 설정 파일에 평문으로 포함되어 있습니다.",FIX_EXAMPLES["SEC-001"],what=WHAT["SEC-001"])
-    except Exception: pass
+    except Exception as e:
+        errors.append(_rule_fail("SEC-001", "kisa", "", e))
+    return errors

@@ -22,6 +22,14 @@ STATUS_CODES = {"CONTINUE": 100, "SWITCHING_PROTOCOLS": 101, "PROCESSING": 102, 
  "HTTP_VERSION_NOT_SUPPORTED": 505}
 
 
+def dep_callee_name(label: str) -> str:
+    """호출 형태 라벨에서 호출 대상 이름만 꺼냅니다. 인자 문자열은 이름 판정에 쓰지 않습니다."""
+    text = (label or "").strip()
+    if "(" in text:
+        text = text.split("(", 1)[0]
+    return text.split(".")[-1].strip()
+
+
 def status_code(expr: str) -> int | None:
     m = re.search(r"(?<![\w])([1-5]\d{2})(?!\w)", expr)
     if m:

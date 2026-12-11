@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 import rule_catalog
 import testmap_engine
-from audit_rules_kisa import _functions, _parse_project, _text
+from audit_rules_kisa import _functions, _parse_project, _rule_fail, _text
 
 COUNTER_ATTRS = re.compile(r"^(?:stock|quantity|qty|count|remaining|available|balance|seats|inventory|points|credits)$", re.I)
 CHECK_NAME_RE = re.compile(r"^(?:(?:find|get|exists|has|count|is)_\w+|first|one_or_none|scalar|count|exists)$", re.I)
@@ -98,8 +98,16 @@ def _query_info(node: ast.AST) -> tuple[str, set[str], str] | None:
     return (model, filters, terminal) if model else None
 
 
-def _rule_duplicate_add(ctx: Any, models: dict[str, ast.ClassDef]) -> None:
+def _rule_duplicate_add(ctx: Any, models: dict[str, ast.ClassDef], errors: list[dict[str, str]] | None = None) -> None:
     for fn in _functions(ctx.tree):
+        try:
+            _duplicate_add_fn(ctx, models, fn)
+        except Exception as e:
+            if errors is not None:
+                errors.append(_rule_fail("TOC-002", "race", ctx.rel, e))
+
+
+def _duplicate_add_fn(ctx: Any, models: dict[str, ast.ClassDef], fn: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         queries: dict[str, tuple[ast.AST, str, set[str], str]] = {}
         for n in ast.walk(fn):
             if isinstance(n, (ast.Assign, ast.AnnAssign)):
@@ -150,7 +158,7 @@ def _emit(add: Callable[..., Any], rid: str, sev: str, rel: str, line: int, func
     add(rid, sev, "SECURITY", title, rel, line, snippet, WHAT[1], WHAT[2], what=WHAT[0])
 
 
-def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any]) -> None:
+def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any]) -> list[dict[str, str]]:
     """KISA와 같은 파싱/테스트 제외 컨텍스트를 사용해 보수적으로 검사합니다."""
     root = root.resolve()
     parsed = list(_parse_project(root, proj))
@@ -167,10 +175,14 @@ def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any])
     model_nodes = {n.name: n for _, tree, _ in parsed for n in ast.walk(tree)
                    if isinstance(n, ast.ClassDef) and n.name in model_names}
     # shortcut: 비동기(await) 사이 끼어듦·이벤트 루프 내 경쟁·다중 테이블 불변식은 보지 않으며, 지원 요구가 생기면 보강합니다.
+    errors: list[dict[str, str]] = []
     for rel, tree, lines in parsed:
         try:
-            _rule_duplicate_add(SimpleNamespace(rel=rel, tree=tree, lines=lines, add_finding=add_finding), model_nodes)
-            for fn in _functions(tree):
+            _rule_duplicate_add(SimpleNamespace(rel=rel, tree=tree, lines=lines, add_finding=add_finding), model_nodes, errors)
+        except Exception as e:
+            errors.append(_rule_fail("TOC-002", "race", rel, e))
+        for fn in _functions(tree):
+            try:
                 known = _orm_vars(fn, model_names)
                 writes = _writes(fn, known)
                 local_reads = {}
@@ -222,5 +234,7 @@ def run_rules(root: Path, proj: dict[str, Any], add_finding: Callable[..., Any])
                     _emit(add_finding, "TOC-001", "MEDIUM", rel, write.lineno, fn.name,
                           "덮어쓰기 손실 의심 — 동시에 두 요청이 같은 값을 읽고 각각 더하면 한 번이 사라집니다",
                           lines[write.lineno - 1] if write.lineno <= len(lines) else "")
-        except Exception:
-            continue
+            except Exception as e:
+                errors.append(_rule_fail("TOC-001", "race", rel, e))
+                continue
+    return errors

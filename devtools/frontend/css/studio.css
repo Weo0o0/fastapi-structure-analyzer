@@ -101,6 +101,9 @@
   .auth-PUBLIC { background: transparent; color: var(--muted); border: 1px solid var(--line); }
   .auth-AUTH_REQUIRED { background: transparent; color: var(--gold); border: 1px solid var(--line); }
   .auth-RBAC_OR_OWNER { background: transparent; color: var(--purple); border: 1px solid var(--line); }
+/* improve6:start */
+  .auth-UNVERIFIED { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+/* improve6:end */
   .pipe-row { display: flex; gap: var(--space-2); align-items: stretch; overflow-x: auto; padding-bottom: var(--space-1); margin-bottom: var(--space-4); }
   .pipe-box {
     min-width: 210px; flex: 1; background: var(--surface); border: 1px solid var(--line);

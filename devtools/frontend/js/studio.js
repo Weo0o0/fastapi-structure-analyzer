@@ -14,6 +14,8 @@ document.addEventListener("click", (e) => {
     if (auditBtn.dataset.auditLesson) setAuditLesson(auditBtn.dataset.auditLesson);
     return;
   }
+  const authFilter = e.target.closest("[data-auth-filter]");
+  if (authFilter) { setAuthFilter(authFilter.dataset.authFilter); return; }
   const ruleToggle = e.target.closest("[data-rule-toggle]");
   if (ruleToggle && !e.target.closest(".lesson-chip")) { toggleRule(ruleToggle.dataset.ruleToggle); return; }
   const ruleCat = e.target.closest("[data-rule-cat]");
@@ -215,10 +217,11 @@ function renderDeepTab() {
           </div>
         </div>
         <div class="seg-toggle">
-          <button class="seg-btn ${AUTH_FILTER==='ALL'?'active':''}" onclick="setAuthFilter('ALL')">전체 (${s.total})</button>
-          <button class="seg-btn ${AUTH_FILTER==='PUBLIC'?'active':''}" onclick="setAuthFilter('PUBLIC')">공개 (${s.public})</button>
-          <button class="seg-btn ${AUTH_FILTER==='AUTH_REQUIRED'?'active':''}" onclick="setAuthFilter('AUTH_REQUIRED')">401 (${s.auth_required})</button>
-          <button class="seg-btn ${AUTH_FILTER==='RBAC_OR_OWNER'?'active':''}" onclick="setAuthFilter('RBAC_OR_OWNER')">403 (${s.rbac_or_owner})</button>
+          <button class="seg-btn ${AUTH_FILTER==='ALL'?'active':''}" data-auth-filter="ALL">전체 (${s.total})</button>
+          <button class="seg-btn ${AUTH_FILTER==='PUBLIC'?'active':''}" data-auth-filter="PUBLIC">공개 (${s.public})</button>
+          <button class="seg-btn ${AUTH_FILTER==='AUTH_REQUIRED'?'active':''}" data-auth-filter="AUTH_REQUIRED">401 (${s.auth_required})</button>
+          <button class="seg-btn ${AUTH_FILTER==='RBAC_OR_OWNER'?'active':''}" data-auth-filter="RBAC_OR_OWNER">403 (${s.rbac_or_owner})</button>
+          <button class="seg-btn ${AUTH_FILTER==='UNVERIFIED'?'active':''}" data-auth-filter="UNVERIFIED">확인 필요 (${esc(s.unverified || 0)})</button>
         </div>
       </div>
 
@@ -249,7 +252,7 @@ function renderDeepTab() {
             ${rows.map(ep => `
               <tr>
                 <td style="max-width:340px;"><div class="mono text-path"><b style="color:var(--accent);font-weight:600;">${esc(ep.method)}</b> ${esc(ep.full_path)}</div>${accessSummary(ep)}</td>
-                <td style="white-space:nowrap;"><span class="mini-chip auth-${esc(ep.level)}">${esc(ep.level_label)}</span></td>
+                <td style="white-space:nowrap;"><span class="mini-chip auth-${esc(ep.level)}">${esc(ep.level_label)}</span>${ep.level_reason ? `<details class="disclose"><summary>근거 보기</summary><div class="disclose-body">${esc(ep.level_reason)}</div></details>` : ""}</td>
                 <td style="font-size:var(--fs-desc);color:var(--muted);">${esc(ep.reasons.join(" · "))}</td>
                 <td style="white-space:nowrap;">
                   <button class="btn btn-ghost" style="padding:2px var(--space-2);font-size:var(--fs-meta);" onclick="closeStudioModal('deepBg'); jumpCode('${esc(ep.file)}', ${ep.line});">코드</button>
@@ -1020,6 +1023,10 @@ function renderAudit() {
   };
   const filtered = findings.filter(f => (AUDIT_FILTER === "ALL" || f.category === AUDIT_FILTER) && (AUDIT_SEV === "ALL" || f.severity === AUDIT_SEV) && (AUDIT_LESSON === "ALL" || String(f.lesson || "") === AUDIT_LESSON));
   const suspectedCount = typeof d.suspected === "number" ? d.suspected : findings.filter(f => f.verdict === "suspected").length;
+  const scoreDetail = d.score_detail;
+  const scoreRows = scoreDetail && Array.isArray(scoreDetail.rows) ? scoreDetail.rows : [];
+  const gradeBands = scoreDetail && Array.isArray(scoreDetail.grade_bands) ? scoreDetail.grade_bands.map(b => `${esc(b.grade)} ${esc(b.min)}~${esc(b.max)}`).join(" · ") : "";
+  const ruleErrors = Array.isArray(d.rule_errors) ? d.rule_errors : [];
   document.getElementById("auditBody").innerHTML = `
     <div class="score-hero">
       <div class="score-hero-main">
@@ -1028,6 +1035,7 @@ function renderAudit() {
         </div>
         <div class="score-summary">
           <strong class="score-title">백엔드 보안 · 설계 · DB 건강 점수</strong>
+          ${scoreDetail ? `<div>${esc(score)} / ${esc(scoreDetail.max_score)}점 · ${esc(scoreGrade)}등급</div><div>진단 ${esc(d.total || findings.length)}건 · 감점 ${esc(scoreDetail.penalty)}점</div>${scoreDetail.floored ? `<div>점수는 0점으로 내려가 멈췄습니다(감점 ${esc(scoreDetail.penalty)}점 → 바닥 0점). 점수 대신 진단 건수 ${esc(d.total || findings.length)}건과 위험도별 건수로 비교하세요.</div>` : ""}` : ""}
           <div class="score-meta">
             치명 <b class="sev-text sev-CRITICAL">${esc(sev.CRITICAL || 0)}</b> · 높음 <b class="sev-text sev-HIGH">${esc(sev.HIGH || 0)}</b> · 중간 <b class="sev-text sev-MEDIUM">${esc(sev.MEDIUM || 0)}</b> · 낮음 <b class="sev-text sev-LOW">${esc(sev.LOW || 0)}</b>
             <span class="mini-chip">의심 ${esc(suspectedCount)}건</span>
@@ -1035,6 +1043,8 @@ function renderAudit() {
         </div>
       </div>
     </div>
+    ${ruleErrors.length ? `<div class="sec-box" style="margin-top:var(--space-3);"><div class="sec-title">일부 규칙 실행 실패 (${esc(ruleErrors.length)}개 규칙)</div><div>아래 규칙이 끝까지 실행되지 못해 해당 진단이 빠졌을 수 있습니다. 점수는 실행된 규칙의 결과만 반영합니다.</div><details class="disclose"><summary>실패 규칙 보기</summary><div class="disclose-body"><div style="overflow-x:auto;"><table class="mini-table"><thead><tr><th>규칙</th><th>단계</th><th>횟수</th><th>처음 실패한 파일</th><th>오류</th></tr></thead><tbody>${ruleErrors.map(r => `<tr><td>${esc(r.rule)}</td><td>${esc(r.stage)}</td><td>${esc(r.count)}</td><td>${esc(r.first_file || "")}</td><td>${esc(r.error)}</td></tr>`).join("")}</tbody></table></div></div></details></div>` : ""}
+    ${scoreDetail ? `<details class="disclose"><summary>점수 계산 방법</summary><div class="disclose-body"><div>가중치 × 확인 건수 + 가중치 절반 × 의심 건수 = 감점</div><div class="sec-box" style="overflow-x:auto;"><table class="mini-table"><thead><tr><th>위험도</th><th>가중치</th><th>확인</th><th>의심</th><th>감점</th></tr></thead><tbody>${scoreRows.map(r => `<tr><td>${esc(r.severity)}</td><td>${esc(r.weight)}</td><td>${esc(r.confirmed)}</td><td>${esc(r.suspected)}</td><td>${esc(r.points)}</td></tr>`).join("")}</tbody></table></div><div>100점에서 감점 합계를 빼고, 0점 아래로는 내려가지 않습니다</div><div>${esc(scoreDetail.suspected_rule || "의심은 가중치의 절반(소수점 버림)")}</div><div>${gradeBands}</div></div></details>` : ""}
     <div class="audit-filters">
       <div class="seg-toggle">${["ALL","SECURITY","DESIGN","PERF_DB"].map(catBtn).join("")}</div>
       <details class="disclose"${AUDIT_SEV !== "ALL" || AUDIT_LESSON !== "ALL" ? " open" : ""}>
