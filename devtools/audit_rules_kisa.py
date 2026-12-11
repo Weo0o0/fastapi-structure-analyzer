@@ -77,7 +77,7 @@ def _fully_sanitized(node: ast.AST, tainted: set[str], sanitizer: str, sanitized
     if isinstance(node, ast.Call) and _call_name(node).endswith(sanitizer):
         return True
     if isinstance(node, (ast.BinOp, ast.BoolOp, ast.JoinedStr, ast.Tuple, ast.List)):
-        children = node.values if isinstance(node, (ast.BoolOp, ast.JoinedStr, ast.Tuple, ast.List)) else (node.left, node.right)
+        children = node.elts if isinstance(node, (ast.Tuple, ast.List)) else node.values if isinstance(node, (ast.BoolOp, ast.JoinedStr)) else (node.left, node.right)
         return all(_fully_sanitized(v.value if isinstance(v, ast.FormattedValue) else v, tainted, sanitizer, safe_vars) for v in children)
     # 오염 변수가 없으면 검증 완료가 아니라, 상수·이미 막은 변수만 안전한 조각입니다.
     if not names_in(node) & tainted:
