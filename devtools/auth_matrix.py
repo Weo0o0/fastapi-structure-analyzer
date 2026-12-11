@@ -16,9 +16,19 @@ if str(DEVTOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(DEVTOOLS_DIR))
 
 from project_root import ensure_import_paths
-from auth_status import SourceIndex, status_code
+from auth_status import SourceIndex, dep_callee_name, status_code
 
 AUTH_DEP_RE = re.compile(r"(auth|user|token|jwt|login|session|bearer|verify|cred|member|account|me\b)", re.I)
+# 이름 단서는 글자 포함이 아니라 토큰 일치로만 봅니다.
+AUTH_NAME_TOKENS = frozenset({
+    "auth", "authenticate", "authenticated", "authorize", "authorizer", "authorization",
+    "user", "current", "token", "jwt", "login", "session", "bearer", "verify",
+    "cred", "creds", "credential", "credentials", "member", "account", "me",
+})
+SCHEME_CLASSES = frozenset({
+    "OAuth2PasswordBearer", "OAuth2AuthorizationCodeBearer", "HTTPBearer", "HTTPBasic",
+    "HTTPDigest", "APIKeyHeader", "APIKeyCookie", "APIKeyQuery",
+})
 ROLE_DEP_RE = re.compile(r"(admin|role|perm|staff|super|owner|scope|guard|require_|check_.*role)", re.I)
 OWNER_CHECK_RE = re.compile(r"\b(owner_id|user_id|author_id|created_by|member_id|role|is_admin|is_superuser|scopes?)\b")
 LOGIN_PATH_RE = re.compile(r"(login|signin|token|auth/token|oauth)", re.I)
@@ -27,6 +37,21 @@ PUBLIC_WRITE_OK_RE = re.compile(r"(login|signin|signup|register|token|refresh|lo
 
 def _u(node: ast.AST | None, codemap_mod: Any) -> str:
     return codemap_mod.safe_unparse(node)
+
+
+def _name_tokens(name: str) -> set[str]:
+    tokens: set[str] = set()
+    for part in re.split(r"[^A-Za-z0-9]+", name or ""):
+        if not part:
+            continue
+        bits = re.findall(r"[A-Z]+(?=[A-Z][a-z]|[^A-Za-z]|$)|[A-Z]?[a-z]+|[A-Z]+|[0-9]+", part)
+        for bit in bits or [part]:
+            tokens.add(bit.lower())
+    return tokens
+
+
+def _has_name_clue(label: str) -> bool:
+    return bool(_name_tokens(dep_callee_name(label)) & AUTH_NAME_TOKENS)
 
 
 def _extract_status_codes(node: ast.AST, codemap_mod: Any) -> set[int]:
@@ -163,6 +188,248 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
                                 if d not in router_level_deps[target_f]:
                                     router_level_deps[target_f].append(d)
 
+    assigns: dict[str, list[tuple[str, ast.AST]]] = {}
+    scheme_names = set(SCHEME_CLASSES)
+    class_defs: list[ast.ClassDef] = []
+    for rel, tree in source_index.trees.items():
+        for node in tree.body:
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and node.value is not None:
+                        assigns.setdefault(target.id, []).append((rel, node.value))
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+                assigns.setdefault(node.target.id, []).append((rel, node.value))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef):
+                class_defs.append(node)
+    changed = True
+    while changed:
+        changed = False
+        for cls in class_defs:
+            if cls.name in scheme_names:
+                continue
+            if any(_u(base, codemap).split(".")[-1] in scheme_names for base in cls.bases):
+                scheme_names.add(cls.name)
+                changed = True
+
+    def _scheme_call(node: ast.AST) -> str | None:
+        """보안 스키마 호출이면 클래스 이름, auto_error=False면 빈 문자열, 아니면 None."""
+        if not isinstance(node, ast.Call):
+            return None
+        cname = _u(node.func, codemap).split(".")[-1]
+        if cname not in scheme_names:
+            return None
+        for kw in node.keywords:
+            if kw.arg == "auto_error" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
+                return ""
+        return cname
+
+    def _named_scheme(name: str, rel: str) -> str | None:
+        found = assigns.get(name) or []
+        preferred = [item for item in found if item[0] == rel] or found
+        if not preferred:
+            resolved_rel, symbol = source_index.resolve(rel, name)
+            found = assigns.get(symbol) or assigns.get(name) or []
+            preferred = [item for item in found if item[0] == resolved_rel] or found
+        for _, value in preferred[:1] or preferred:
+            kind = _scheme_call(value)
+            if kind:
+                return kind
+            if kind == "":
+                return ""
+        return None
+
+    def _locate_func(rel: str, name: str) -> tuple[str, ast.AST] | None:
+        resolved_rel, symbol = source_index.resolve(rel, name)
+        node = source_index.funcs.get((resolved_rel, symbol)) or source_index.funcs.get((resolved_rel, name))
+        if node is not None:
+            return resolved_rel, node
+        local = source_index.funcs.get((rel, name))
+        if local is not None:
+            return rel, local
+        matches = [(file, fn) for (file, fname), fn in source_index.funcs.items() if fname == name]
+        if not matches:
+            return None
+        imported = {target for target, _ in source_index.imports.get(rel, {}).values()}
+        near = [m for m in matches if m[0] == rel or m[0] in imported]
+        pick = near or matches
+        return pick[0]
+
+    def _parse_label(label: str) -> ast.AST | None:
+        try:
+            return ast.parse(label, mode="eval").body
+        except SyntaxError:
+            return None
+
+    def _bound_flag(fn: ast.AST, call_label: str, param: str) -> bool | None:
+        if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return None
+        parsed = _parse_label(call_label)
+        passed: ast.AST | None = None
+        if isinstance(parsed, ast.Call):
+            for kw in parsed.keywords:
+                if kw.arg == param:
+                    passed = kw.value
+            if passed is None:
+                positional = list(fn.args.posonlyargs) + list(fn.args.args)
+                names = [a.arg for a in positional]
+                if param in names:
+                    idx = names.index(param)
+                    if idx < len(parsed.args):
+                        passed = parsed.args[idx]
+        if passed is None:
+            positional = list(fn.args.posonlyargs) + list(fn.args.args)
+            names = [a.arg for a in positional]
+            if param in names:
+                idx = names.index(param)
+                defaults = fn.args.defaults
+                offset = len(names) - len(defaults)
+                if idx >= offset:
+                    passed = defaults[idx - offset]
+            for arg, default in zip(fn.args.kwonlyargs, fn.args.kw_defaults):
+                if arg.arg == param and default is not None:
+                    passed = default
+        if isinstance(passed, ast.Constant) and isinstance(passed.value, bool):
+            return passed.value
+        return None
+
+    def _eval_flag(test: ast.AST, fn: ast.AST, call_label: str) -> bool | None:
+        invert = False
+        node = test
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            invert = True
+            node = node.operand
+        value: bool | None = None
+        if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+            value = node.value
+        elif isinstance(node, ast.Name):
+            value = _bound_flag(fn, call_label, node.id)
+        elif isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.comparators[0], ast.Constant):
+            left = node.left.id if isinstance(node.left, ast.Name) else None
+            right = node.comparators[0].value
+            if left is not None and isinstance(right, bool) and isinstance(node.ops[0], (ast.Eq, ast.Is, ast.NotEq, ast.IsNot)):
+                bound = _bound_flag(fn, call_label, left)
+                if bound is not None:
+                    same = bound is right
+                    value = same if isinstance(node.ops[0], (ast.Eq, ast.Is)) else not same
+        if value is None:
+            return None
+        return (not value) if invert else value
+
+    def _return_exprs(fn: ast.AST, call_label: str) -> tuple[list[ast.AST], bool]:
+        chosen: list[ast.AST] = []
+        uncertain = False
+
+        def take(expr: ast.AST | None) -> None:
+            if expr is None:
+                return
+            if isinstance(expr, ast.IfExp):
+                flag = _eval_flag(expr.test, fn, call_label)
+                if flag is True:
+                    take(expr.body)
+                elif flag is False:
+                    take(expr.orelse)
+                else:
+                    nonlocal uncertain
+                    uncertain = True
+                    take(expr.body)
+                    take(expr.orelse)
+            else:
+                chosen.append(expr)
+
+        def walk_stmts(stmts: list[ast.stmt]) -> None:
+            nonlocal uncertain
+            for stmt in stmts:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if isinstance(stmt, ast.Return):
+                    take(stmt.value)
+                elif isinstance(stmt, ast.If):
+                    flag = _eval_flag(stmt.test, fn, call_label)
+                    if flag is True:
+                        walk_stmts(stmt.body)
+                    elif flag is False:
+                        walk_stmts(stmt.orelse)
+                    else:
+                        uncertain = True
+                        walk_stmts(stmt.body)
+                        walk_stmts(stmt.orelse)
+                else:
+                    for field in ("body", "orelse", "finalbody"):
+                        block = getattr(stmt, field, None)
+                        if isinstance(block, list):
+                            walk_stmts(block)
+
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            walk_stmts(fn.body)
+        return chosen, uncertain
+
+    def _follow_names(expr: ast.AST) -> list[str]:
+        if isinstance(expr, ast.Name):
+            return [expr.id]
+        if isinstance(expr, ast.Attribute):
+            return [expr.attr]
+        # 반환된 이름만 따라갑니다. 본문에서 다른 함수를 호출한 결과는 의존성 반환이 아닙니다.
+        return []
+
+    def auth_evidence_of(label: str, rel: str, visited: set[tuple[str, str]] | None = None) -> tuple[str, str] | None:
+        """근거가 있으면 (종류, 스키마 클래스명). 종류는 401 또는 scheme."""
+        visited = visited if visited is not None else set()
+        key = (rel, label)
+        if key in visited:
+            return None
+        visited.add(key)
+
+        parsed = _parse_label(label)
+        if isinstance(parsed, ast.Call) and _u(parsed.func, codemap).split(".")[-1] in scheme_names:
+            kind = _scheme_call(parsed)
+            if kind:
+                return "scheme", kind
+            return None
+
+        name = dep_callee_name(label)
+        if not name:
+            return None
+
+        # 라벨이 잘려 호출 대상이 사라진 경우는 원문에서 스키마 호출만 확인합니다.
+        if parsed is None and any(label.startswith(cls) or f"{cls}(" in label for cls in scheme_names):
+            if "auto_error=False" in label.replace(" ", ""):
+                return None
+            hit = next((cls for cls in scheme_names if cls in label), "")
+            return ("scheme", hit) if hit else None
+
+        located = _locate_func(rel, name)
+        if located is None:
+            kind = _named_scheme(name, rel)
+            if kind:
+                return "scheme", kind
+            if kind == "":
+                return None
+            if isinstance(parsed, ast.Name):
+                kind = _named_scheme(parsed.id, rel)
+                if kind:
+                    return "scheme", kind
+            return None
+
+        frel, fn = located
+        if 401 in _extract_status_codes(fn, codemap):
+            return "401", ""
+        for sub in source_index.dependency_names(fn.args, frel) if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) else []:
+            got = auth_evidence_of(sub, frel, visited)
+            if got:
+                return got
+        exprs, uncertain = _return_exprs(fn, label)
+        followed: list[tuple[str, str] | None] = []
+        for expr in exprs:
+            for target in _follow_names(expr):
+                followed.append(auth_evidence_of(target, frel, visited))
+        if not followed:
+            return None
+        if uncertain:
+            # shortcut: 조건을 못 읽으면 반환 후보가 모두 근거일 때만 인증으로 봅니다. 분기 값을 정적으로 못 읽는 팩토리가 늘면 호출 인자 해석을 넓힙니다.
+            return followed[0] if all(followed) else None
+        return next((item for item in followed if item), None)
+
     def classify_dep(dep_name: str, visited: set[str] | None = None) -> tuple[bool, bool]:
         """의존성 함수가 (인증-401, 인가/권한-403) 역할을 하는지 재귀 판별"""
         visited = visited or set()
@@ -188,7 +455,7 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
     matrix: list[dict[str, Any]] = []
     login_endpoints: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
-    counts = {"PUBLIC": 0, "AUTH_REQUIRED": 0, "RBAC_OR_OWNER": 0}
+    counts = {"PUBLIC": 0, "AUTH_REQUIRED": 0, "RBAC_OR_OWNER": 0, "UNVERIFIED": 0}
 
     for ep in proj["endpoints"]:
         rel = ep["file"]
@@ -232,12 +499,21 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
         auth_deps: list[str] = []
         role_deps: list[str] = []
         other_deps: list[str] = []
+        evidence_by_dep: dict[str, tuple[str, str]] = {}
+        clue_deps: list[str] = []
         for d in ep_deps:
-            is_a, is_r = classify_dep(d)
+            _, is_r = classify_dep(d)
+            evidence = auth_evidence_of(d, rel)
+            if evidence:
+                evidence_by_dep[d] = evidence
+            clue = _has_name_clue(d)
+            if clue:
+                clue_deps.append(d)
             if is_r:
                 role_deps.append(d)
                 auth_deps.append(d)
-            elif is_a:
+            elif evidence or clue:
+                # 이름 단서가 있는 의존성은 detect_coverage가 기대하는 auth_deps에 그대로 남깁니다.
                 auth_deps.append(d)
             else:
                 other_deps.append(d)
@@ -246,7 +522,10 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
         if public_entry:
             auth_deps = []
             role_deps = []
-        requires_auth = not public_entry and (bool(auth_deps) or (401 in ep_codes))
+            evidence_by_dep = {}
+            clue_deps = []
+        auth_evidence = [d for d in ep_deps if d in evidence_by_dep] if not public_entry else []
+        requires_auth = not public_entry and (bool(evidence_by_dep) or (401 in ep_codes))
         requires_role_or_owner = not public_entry and (bool(role_deps) or (403 in ep_codes))
 
         if requires_role_or_owner:
@@ -255,9 +534,36 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
         elif requires_auth:
             level = "AUTH_REQUIRED"
             level_label = "로그인 필수 (401)"
+        elif clue_deps:
+            level = "UNVERIFIED"
+            level_label = "확인 필요"
         else:
             level = "PUBLIC"
             level_label = "공개 API"
+
+        if level == "AUTH_REQUIRED":
+            if auth_evidence:
+                ev_name = dep_callee_name(auth_evidence[0])
+                kind, scheme = evidence_by_dep[auth_evidence[0]]
+                level_reason = (
+                    f"본문에서 401을 발생시키는 {ev_name}"
+                    if kind == "401"
+                    else f"{scheme or '보안'} 스키마 사용({ev_name})"
+                )
+            else:
+                level_reason = f"본문에서 401을 발생시키는 {ep['func_name']}"
+        elif level == "RBAC_OR_OWNER":
+            rbac_name = dep_callee_name(role_deps[0]) if role_deps else (
+                dep_callee_name(auth_deps[0]) if auth_deps else ep["func_name"]
+            )
+            level_reason = f"권한·소유자 확인 의존성 {rbac_name}"
+        elif level == "UNVERIFIED":
+            level_reason = (
+                "이름이 인증처럼 보이지만 본문에서 401·스키마를 확인하지 못했습니다"
+                f"({dep_callee_name(clue_deps[0])})"
+            )
+        else:
+            level_reason = "인증 의존성이 없습니다"
 
         access_name = role_deps[0] if role_deps else (auth_deps[0] if auth_deps else "")
         access_file = access_line = None
@@ -272,6 +578,8 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
                 access_file, access_line = dep_rel, dep_fn.lineno
         if level == "PUBLIC":
             access_summary = "누구나 호출할 수 있습니다"
+        elif level == "UNVERIFIED":
+            access_summary = "이름이 인증처럼 보이지만 본문 근거는 확인하지 못했습니다"
         elif level == "AUTH_REQUIRED":
             access_summary = f"로그인이 필요합니다 · {access_name or '인증 의존성'}가 토큰을 검사합니다 · 실패하면 401"
         elif role_deps:
@@ -346,6 +654,8 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
             "access_file": access_file,
             "access_line": access_line,
             "auth_deps": auth_deps,
+            "auth_evidence": auth_evidence,
+            "level_reason": level_reason,
             "role_deps": role_deps,
             "other_deps": other_deps,
             "error_codes": sorted(c for c in ep_codes if c in (401, 403)),
@@ -356,10 +666,11 @@ def analyze_auth_matrix(root: Path) -> dict[str, Any]:
 
     return {
         "summary": {
-            "total": len(matrix),
+            "total": counts["PUBLIC"] + counts["AUTH_REQUIRED"] + counts["RBAC_OR_OWNER"] + counts["UNVERIFIED"],
             "public": counts["PUBLIC"],
             "auth_required": counts["AUTH_REQUIRED"],
             "rbac_or_owner": counts["RBAC_OR_OWNER"],
+            "unverified": counts["UNVERIFIED"],
             "warnings": len(warnings),
         },
         "security_stack": security_stack,
