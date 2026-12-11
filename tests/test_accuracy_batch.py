@@ -4,6 +4,10 @@
 """
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import re
 import shutil
 import sys
 import tempfile
@@ -19,6 +23,9 @@ import audit_engine  # noqa: E402
 import audit_rules_kisa  # noqa: E402
 import audit_rules_race  # noqa: E402
 import auth_matrix  # noqa: E402
+import logclean  # noqa: E402
+
+logclean.Color.ENABLED = False
 
 SEV_W = {"CRITICAL": 20, "HIGH": 12, "MEDIUM": 6, "LOW": 2}
 
@@ -273,21 +280,38 @@ class AuthMatrixTests(unittest.TestCase):
 
     def test_b7_router_level_dependencies(self):
         res = _auth_files({
-            "app/main.py": (
-                "from fastapi import APIRouter, Depends, FastAPI, HTTPException\n"
-                "app = FastAPI()\n"
-                "router = APIRouter()\n"
+            "app/deps.py": (
+                "from fastapi import HTTPException\n"
                 "def get_current_user(token: str = ''):\n"
-                "    if not token:\n        raise HTTPException(status_code=401)\n    return {}\n"
-                "def get_session_user():\n    return {}\n"
+                "    if not token:\n"
+                "        raise HTTPException(status_code=401)\n"
+                "    return {}\n"
+                "def get_session_user():\n"
+                "    return {}\n"
+            ),
+            "app/routers/secure.py": (
+                "from fastapi import APIRouter\n"
+                "router = APIRouter()\n"
                 "@router.get('/a')\n"
-                "def a():\n    return {}\n"
-                "app.include_router(router, dependencies=[Depends(get_current_user)])\n"
-                "router2 = APIRouter(dependencies=[Depends(get_session_user)])\n"
-                "@router2.get('/b')\n"
-                "def b():\n    return {}\n"
-                "app.include_router(router2)\n"
-            )
+                "def secured():\n"
+                "    return {}\n"
+            ),
+            "app/routers/loose.py": (
+                "from fastapi import APIRouter, Depends\n"
+                "from app.deps import get_session_user\n"
+                "router = APIRouter(dependencies=[Depends(get_session_user)])\n"
+                "@router.get('/b')\n"
+                "def loose():\n"
+                "    return {}\n"
+            ),
+            "app/main.py": (
+                "from fastapi import Depends, FastAPI\n"
+                "from app.deps import get_current_user\n"
+                "from app.routers import secure, loose\n"
+                "app = FastAPI()\n"
+                "app.include_router(secure.router, dependencies=[Depends(get_current_user)])\n"
+                "app.include_router(loose.router)\n"
+            ),
         })
         rows = res["endpoints"]
         self.assertEqual(_endpoint(rows, "GET", "/a")["level"], "AUTH_REQUIRED")
@@ -492,3 +516,120 @@ class RuleErrorAndScoreTests(unittest.TestCase):
         self.assertEqual(gf(0), "D")
         bands = audit_engine.GRADE_BANDS
         self.assertEqual([b["min"] for b in bands], [90, 75, 55, 0])
+
+
+class LogAlertIpSplitTests(unittest.TestCase):
+    AUTH_LINE = 'INFO:     {ip}:5000 - "POST /auth/token HTTP/1.1" 401 Unauthorized'
+    SCAN_LINE = 'INFO:     {ip}:5001 - "GET /.env HTTP/1.1" 404 Not Found'
+    MISS_LINE = 'INFO:     {ip}:5002 - "GET /missing-{n} HTTP/1.1" 404 Not Found'
+    SSH_LINE = "Failed password for root from {ip} port 22 ssh2"
+
+    @staticmethod
+    def _run(lines):
+        eng = logclean.LogCleanerEngine(stream_mode=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            eng.feed_text("".join(lines))
+            eng.finish()
+        return eng
+
+    @staticmethod
+    def _old_signature(ev):
+        # origin/main:devtools/logclean.py 의 signature (수정 전)
+        norm_title = re.sub(r"\b\d+\b", "<N>", ev.title)[:140]
+        return f"{ev.category}|{ev.location}|{norm_title}"
+
+    def _sec_events(self, eng, marker):
+        return [e for e in eng.events_by_sig.values() if e.severity == "SEC" and marker in e.title]
+
+    def test_d1_two_ips_401_burst_split(self):
+        lines = []
+        for ip in ("10.0.0.1", "10.0.0.2"):
+            lines.extend((self.AUTH_LINE.format(ip=ip) + "\n") for _ in range(4))
+        eng = self._run(lines)
+        evs = self._sec_events(eng, "401 인증 실패 급증")
+        self.assertEqual(len(evs), 2)
+        ips = sorted(e.source_ip for e in evs)
+        self.assertEqual(ips, ["10.0.0.1", "10.0.0.2"])
+        for ev in evs:
+            self.assertEqual(ev.count, 1)
+            self.assertIn(ev.source_ip, ev.title)
+
+    def test_d2_same_ip_burst_merged(self):
+        eng = logclean.LogCleanerEngine(stream_mode=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            for i in range(4):
+                eng._now = lambda i=i: float(i)
+                eng.feed_line(self.AUTH_LINE.format(ip="10.0.0.1"))
+            for i in range(4):
+                eng._now = lambda i=i: 100.0 + i
+                eng.feed_line(self.AUTH_LINE.format(ip="10.0.0.1"))
+            eng.finish()
+        evs = self._sec_events(eng, "401 인증 실패 급증")
+        self.assertEqual(len(evs), 1)
+        self.assertEqual(evs[0].source_ip, "10.0.0.1")
+        self.assertEqual(evs[0].count, 2)
+
+    def test_d3_scan_404_ssh_split_by_ip(self):
+        lines = []
+        for ip in ("10.0.0.1", "10.0.0.2"):
+            lines.append(self.SCAN_LINE.format(ip=ip) + "\n")
+        for ip in ("10.0.0.1", "10.0.0.2"):
+            lines.extend((self.MISS_LINE.format(ip=ip, n=i) + "\n") for i in range(12))
+        for ip in ("10.0.0.1", "10.0.0.2"):
+            lines.append(self.SSH_LINE.format(ip=ip) + "\n")
+        eng = self._run(lines)
+
+        scan = self._sec_events(eng, "민감 경로/공격 스캔 의심")
+        self.assertEqual(len(scan), 2)
+        self.assertEqual(sorted(e.source_ip for e in scan), ["10.0.0.1", "10.0.0.2"])
+
+        bursts = self._sec_events(eng, "404 Not Found 급증")
+        self.assertEqual(len(bursts), 2)
+        self.assertEqual(sorted(e.source_ip for e in bursts), ["10.0.0.1", "10.0.0.2"])
+
+        ssh = [e for e in eng.events_by_sig.values() if e.category == "LINUX" and "SSH 로그인 실패" in e.title]
+        self.assertEqual(len(ssh), 2)
+        self.assertEqual(sorted(e.source_ip for e in ssh), ["10.0.0.1", "10.0.0.2"])
+
+    def test_d4_old_signature_unchanged_for_events_without_source_ip(self):
+        text = (
+            'Traceback (most recent call last):\n'
+            '  File "/proj/app/main.py", line 3, in boom\n'
+            '    raise RuntimeError("x")\n'
+            'RuntimeError: x\n'
+            'ERROR:    something broke badly\n'
+            'INFO:     10.0.0.1:5000 - "POST /auth/token HTTP/1.1" 401 Unauthorized\n'
+        )
+        eng = self._run([text])
+        no_ip = [e for e in eng.events_by_sig.values() if not e.source_ip]
+        self.assertGreaterEqual(len(no_ip), 3)
+        for ev in no_ip:
+            self.assertEqual(ev.signature(), self._old_signature(ev))
+
+    def test_d5_to_dict_has_source_ip_and_json_line_readable(self):
+        eng = self._run([(self.AUTH_LINE.format(ip="10.0.0.1") + "\n") for _ in range(4)])
+        ev = self._sec_events(eng, "401 인증 실패 급증")[0]
+        d = ev.to_dict()
+        self.assertIn("source_ip", d)
+        self.assertEqual(d["source_ip"], "10.0.0.1")
+        for key in ["severity", "category", "title", "count", "masked", "extra_lines"]:
+            self.assertIn(key, d)
+        line = json.dumps(d, ensure_ascii=False)
+        parsed = json.loads(line)
+        self.assertEqual(parsed["source_ip"], "10.0.0.1")
+
+    def test_d6_live_bridge_fixtures_have_no_ip_burst_alerts(self):
+        fx = REPO / "tests" / "fixtures" / "live_bridge"
+        for name in ("legacy_text.log", "json_posix.log", "json_windows.log"):
+            text = (fx / name).read_text(encoding="utf-8")
+            self.assertNotIn("10.0.0.1", text)
+            self.assertNotIn("10.0.0.2", text)
+            eng = self._run([text])
+            sec = [e for e in eng.events_by_sig.values() if e.severity == "SEC"]
+            # 같은 종류 경보가 서로 다른 실제 IP로 2개 생기면 안 됨
+            by_kind = {}
+            for e in sec:
+                kind = "scan" if "스캔 의심" in e.title else ("401" if "401 인증 실패 급증" in e.title else ("404" if "404 Not Found 급증" in e.title else e.title))
+                by_kind.setdefault(kind, set()).add(e.source_ip)
+            for kind, ips in by_kind.items():
+                self.assertLessEqual(len(ips), 1, (name, kind, ips))
