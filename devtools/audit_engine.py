@@ -23,6 +23,59 @@ codemap.IGNORE_DIRS.add("devtools")
 SEVERITY_WEIGHT = {"CRITICAL": 20, "HIGH": 12, "MEDIUM": 6, "LOW": 2}
 SEVERITY_ORDER = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 
+GRADE_BANDS = (
+    {"grade": "A", "min": 90, "max": 100},
+    {"grade": "B", "min": 75, "max": 89},
+    {"grade": "C", "min": 55, "max": 74},
+    {"grade": "D", "min": 0, "max": 54},
+)
+
+RULE_ERROR_IDS = {
+    "_rule_secret": "SEC-001",
+    "_rule_sql": "SEC-003",
+    "_rule_path": "SEC-010",
+    "_rule_xss": "SEC-011",
+    "_rule_upload": "SEC-012",
+    "_rule_command": "SEC-013",
+    "_rule_auth": "SEC-014",
+    "_rule_password": "SEC-015",
+    "_rule_login": "SEC-016",
+    "_rule_xff": "SEC-019",
+    "_rule_errors": "SEC-017",
+}
+
+
+def grade_for(score: int) -> str:
+    for band in GRADE_BANDS:
+        if score >= band["min"]:
+            return band["grade"]
+    return GRADE_BANDS[-1]["grade"]
+
+
+def _format_rule_error(exc: Exception) -> str:
+    first = str(exc).splitlines()[0] if str(exc) else ""
+    return f"{type(exc).__name__}: {first}"[:160]
+
+
+def _merge_rule_errors(raw: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in raw:
+        rule = RULE_ERROR_IDS.get(item.get("rule"), item.get("rule"))
+        stage = item.get("stage", "")
+        key = (rule, stage)
+        entry = merged.get(key)
+        if entry is None:
+            if len(merged) >= 30:
+                continue
+            entry = {"rule": rule, "stage": stage, "count": 0, "first_file": "", "error": ""}
+            merged[key] = entry
+        entry["count"] += 1
+        if not entry["first_file"] and item.get("file"):
+            entry["first_file"] = item["file"]
+        if not entry["error"] and item.get("error"):
+            entry["error"] = str(item["error"])[:160]
+    return list(merged.values())
+
 RULE_META = rule_catalog.AUDIT_RULE_META
 KISA_ITEM = rule_catalog.KISA_ITEM
 
@@ -196,6 +249,7 @@ def run_audit(root: Path) -> dict[str, Any]:
     proj = codemap.scan_project(root)
     findings: list[dict[str, Any]] = []
     seen: set[tuple[str, str, int]] = set()
+    raw_rule_errors: list[dict[str, Any]] = []
 
     model_names = {m["name"] for m in proj["models"]}
     models_with_rel = {m["name"] for m in proj["models"] if m["relationships"]}
@@ -334,11 +388,12 @@ def run_audit(root: Path) -> dict[str, Any]:
                     callee = call_analyzer._callee(mod, call.func)
                     if callee and callee != (rel, qual):
                         callers_of.setdefault(callee, set()).add((rel, qual))
-    except Exception:
-        pass
+    except Exception as exc:
+        raw_rule_errors.append({"rule": "DB-003", "stage": "engine", "file": "", "error": _format_rule_error(exc)})
 
     for rel, tree, lines in parsed_files:
         skip_sec001 = _is_test_or_tool_file(rel) or Path(rel).parts[0] == "tools"
+        skip_test = _is_test_or_tool_file(rel)
 
         # 2) AST 노드 스캔 (시크릿, 안전하지 않은 기본값, SQLi, 위험 함수, CORS, 로깅)
         for node in ast.walk(tree):
@@ -356,7 +411,7 @@ def run_audit(root: Path) -> dict[str, Any]:
                             )
 
             # 2-2) os.getenv("JWT_SECRET", "weak_default") 안전하지 않은 Fallback
-            if isinstance(node, ast.Call):
+            if isinstance(node, ast.Call) and not skip_test:
                 cname = _u(node.func)
                 if cname in ("os.getenv", "os.environ.get", "getenv") and len(node.args) >= 2:
                     key_arg = node.args[0]
@@ -391,7 +446,7 @@ def run_audit(root: Path) -> dict[str, Any]:
                         )
 
                 # 2-4) 위험 실행 함수 (eval / exec / pickle.loads / shell=True)
-                if short_name in ("eval", "exec") or cname.endswith("pickle.loads"):
+                if cname in ("eval", "exec", "builtins.eval", "builtins.exec") or cname.endswith("pickle.loads"):
                     add_finding(
                         "SEC-004", "HIGH", "SECURITY",
                         f"임의 코드 실행 위험 함수 사용 ({cname})",
@@ -572,17 +627,23 @@ def run_audit(root: Path) -> dict[str, Any]:
     before_kisa = len(findings)
     try:
         from audit_rules_kisa import run_rules
-        run_rules(root, proj, add_finding)
-    except Exception:
+        result = run_rules(root, proj, add_finding)
+        if isinstance(result, list):
+            raw_rule_errors.extend(result)
+    except Exception as exc:
         del findings[before_kisa:]
         seen = {(f["id"], f["file"], f["line"]) for f in findings}
+        raw_rule_errors.append({"rule": "kisa 단계", "stage": "kisa", "file": "", "error": _format_rule_error(exc)})
     before_race = len(findings)
     try:
         from audit_rules_race import run_rules as run_race_rules
-        run_race_rules(root, proj, add_finding)
-    except Exception:
+        result = run_race_rules(root, proj, add_finding)
+        if isinstance(result, list):
+            raw_rule_errors.extend(result)
+    except Exception as exc:
         del findings[before_race:]
         seen = {(f["id"], f["file"], f["line"]) for f in findings}
+        raw_rule_errors.append({"rule": "race 단계", "stage": "race", "file": "", "error": _format_rule_error(exc)})
     findings.sort(key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), x["file"], x["line"]))
 
     by_sev = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
@@ -590,18 +651,40 @@ def run_audit(root: Path) -> dict[str, Any]:
     penalty = 0
     by_lesson: dict[str, int] = {}
     suspected = 0
+    sev_confirmed = {sev: 0 for sev in SEVERITY_WEIGHT}
+    sev_suspected = {sev: 0 for sev in SEVERITY_WEIGHT}
     for f in findings:
         by_sev[f["severity"]] = by_sev.get(f["severity"], 0) + 1
         by_cat[f["category"]] = by_cat.get(f["category"], 0) + 1
         w = SEVERITY_WEIGHT.get(f["severity"], 2)
-        penalty += w if f.get("verdict") == "confirmed" else w // 2
+        if f.get("verdict") == "confirmed":
+            penalty += w
+            if f["severity"] in sev_confirmed:
+                sev_confirmed[f["severity"]] += 1
+        else:
+            penalty += w // 2
+            if f["severity"] in sev_suspected:
+                sev_suspected[f["severity"]] += 1
         if f["lesson"]:
             by_lesson[f["lesson"]] = by_lesson.get(f["lesson"], 0) + 1
         if f["verdict"] == "suspected":
             suspected += 1
 
     score = max(0, 100 - min(100, penalty))
-    grade = "A" if score >= 90 else ("B" if score >= 75 else ("C" if score >= 55 else "D"))
+    grade = grade_for(score)
+
+    rows = []
+    for sev in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
+        w = SEVERITY_WEIGHT[sev]
+        confirmed = sev_confirmed[sev]
+        suspected_n = sev_suspected[sev]
+        rows.append({
+            "severity": sev,
+            "weight": w,
+            "confirmed": confirmed,
+            "suspected": suspected_n,
+            "points": w * confirmed + (w // 2) * suspected_n,
+        })
 
     return {
         "score": score,
@@ -612,6 +695,16 @@ def run_audit(root: Path) -> dict[str, Any]:
         "findings": findings,
         "by_lesson": by_lesson,
         "suspected": suspected,
+        "score_detail": {
+            "max_score": 100,
+            "penalty": penalty,
+            "raw_score": 100 - penalty,
+            "floored": penalty >= 100,
+            "rows": rows,
+            "suspected_rule": "의심은 가중치의 절반(소수점 버림)",
+            "grade_bands": list(GRADE_BANDS),
+        },
+        "rule_errors": _merge_rule_errors(raw_rule_errors),
     }
 
 
