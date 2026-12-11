@@ -221,7 +221,7 @@ function renderDeepTab() {
           <button class="seg-btn ${AUTH_FILTER==='PUBLIC'?'active':''}" data-auth-filter="PUBLIC">공개 (${s.public})</button>
           <button class="seg-btn ${AUTH_FILTER==='AUTH_REQUIRED'?'active':''}" data-auth-filter="AUTH_REQUIRED">401 (${s.auth_required})</button>
           <button class="seg-btn ${AUTH_FILTER==='RBAC_OR_OWNER'?'active':''}" data-auth-filter="RBAC_OR_OWNER">403 (${s.rbac_or_owner})</button>
-          <button class="seg-btn ${AUTH_FILTER==='UNVERIFIED'?'active':''}" data-auth-filter="UNVERIFIED">확인 필요 (${s.unverified || 0})</button>
+          <button class="seg-btn ${AUTH_FILTER==='UNVERIFIED'?'active':''}" data-auth-filter="UNVERIFIED">확인 필요 (${esc(s.unverified || 0)})</button>
         </div>
       </div>
 
