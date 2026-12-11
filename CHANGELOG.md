@@ -7,7 +7,7 @@
 - 규칙이 실행 중 실패하면 응답 `rule_errors`에 기록하고 화면 점수 카드 아래에 안내합니다. 점수 카드는 「N / 100점 · 등급」, 진단 건수·감점, 접히는 「점수 계산 방법」을 보여 줍니다. 점수 계산 방식은 바뀌지 않았습니다.
 - 응답에 더해진 키: `rule_errors`, `score_detail`, 인증 표 `summary.unverified`·행의 `level_reason`·`auth_evidence`, 로그 이벤트 `source_ip`. 지우거나 이름을 바꾼 키는 없습니다.
 - 점수 변화 이유: fabt(72→84)·rw(67→85)·fsft(0→61)는 위험이 줄어서가 아니라 틀린 진단(속성 호출 오탐, 근거 없는 로그인 필수 전제의 SEC-014)이 사라져서 오릅니다. 인증 없는 fabt API는 공개 쓰기 경고로 남습니다. 명령 실행 재현 앱(74→20)은 놓치던 위험을 찾아서 내려갑니다.
-- 테스트: `python -m unittest discover -s tests` (513개)
+- 테스트: `python -m unittest discover -s tests` (516개)
 
 ## 2026-12-10 — 실시간 로그 브리지 보강
 

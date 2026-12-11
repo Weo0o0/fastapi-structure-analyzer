@@ -150,7 +150,7 @@ curl 'http://127.0.0.1:8765/api/diagnosis_report?format=md&scope=all&download=1'
 
 ## 10. 테스트 실행
 
-루트 테스트는 `unittest`로, 각 샘플 기능 테스트는 `pytest`로 실행합니다. 현재 루트 unittest는 513개입니다.
+루트 테스트는 `unittest`로, 각 샘플 기능 테스트는 `pytest`로 실행합니다. 현재 루트 unittest는 516개입니다.
 
 ### 라이브 오류 브리지
 
