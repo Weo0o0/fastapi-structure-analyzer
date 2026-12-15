@@ -1703,7 +1703,7 @@ function buildHealthSevBarSvg(sev, total) {
   const l = Number(sev && sev.LOW) || 0;
   const sum = c + h + m + l;
   if (!total && !sum) {
-    return `<svg class="health-bar-svg" viewBox="0 0 100 6" width="56" height="6" aria-hidden="true"><rect class="health-seg-safe" x="0" y="0" width="100" height="6"/></svg>`;
+    return `<svg class="health-bar-svg" viewBox="0 0 100 6" preserveAspectRatio="none" height="6" aria-hidden="true"><rect class="health-seg-safe" x="0" y="0" width="100" height="6"/></svg>`;
   }
   const denom = sum || total || 1;
   const items = [
@@ -1719,7 +1719,7 @@ function buildHealthSevBarSvg(sev, total) {
     x += w;
     return out;
   }).join("");
-  return `<svg class="health-bar-svg" viewBox="0 0 100 6" width="56" height="6" aria-hidden="true"><rect class="health-bar-track" x="0" y="0" width="100" height="6"/>${rects}</svg>`;
+  return `<svg class="health-bar-svg" viewBox="0 0 100 6" preserveAspectRatio="none" height="6" aria-hidden="true"><rect class="health-bar-track" x="0" y="0" width="100" height="6"/>${rects}</svg>`;
 }
 
 function buildHealthStripHtml(state) {
@@ -1750,7 +1750,7 @@ function buildHealthStripHtml(state) {
   // 2. 심각도 미니 스택 바 & 진단 건수 칩
   let sevTone = "is-muted";
   let sevValHtml = `<span class="health-val">${loading ? "스캔 중" : "조회 불가"}</span>`;
-  let sevBarHtml = `<svg class="health-bar-svg" viewBox="0 0 100 6" width="56" height="6" aria-hidden="true"><rect class="health-bar-track" x="0" y="0" width="100" height="6"/></svg>`;
+  let sevBarHtml = `<svg class="health-bar-svg" viewBox="0 0 100 6" preserveAspectRatio="none" height="6" aria-hidden="true"><rect class="health-bar-track" x="0" y="0" width="100" height="6"/></svg>`;
   let sevTitle = "코드 진단 모달 열기";
   if (audit && !audit._error && !audit.error) {
     const sev = audit.by_severity || {};
@@ -1870,7 +1870,7 @@ function buildHealthStripHtml(state) {
     </button>
     <button type="button" class="health-chip health-test ${testTone}" data-health-action="testmap" title="${esc(testTitle)}" aria-label="${esc(testTitle)}">
       <span class="health-key">테스트</span>
-      <svg class="health-bar-svg" viewBox="0 0 100 6" width="44" height="6" aria-hidden="true">
+      <svg class="health-bar-svg" viewBox="0 0 100 6" preserveAspectRatio="none" height="6" aria-hidden="true">
         <rect class="health-bar-track" x="0" y="0" width="100" height="6"/>
         <rect class="health-cov-fill" x="0" y="0" width="${testPct.toFixed(1)}" height="6"/>
       </svg>
