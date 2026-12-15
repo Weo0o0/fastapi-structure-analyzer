@@ -378,3 +378,174 @@
   .detect-table summary:focus-visible,
   .detect-guide summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* detect-gaps:end */
+
+/* health-strip:start */
+  .health-strip {
+    flex-shrink: 0;
+    padding: 6px var(--space-4);
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+    min-height: 44px;
+  }
+  .health-strip-label {
+    font-size: var(--fs-meta);
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+    margin-right: var(--space-1);
+  }
+  .health-chip {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--line);
+    background: var(--raised);
+    color: var(--text);
+    font-family: inherit;
+    font-size: var(--fs-meta);
+    line-height: 1.25;
+    cursor: pointer;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .health-chip:hover {
+    background: var(--card-hover);
+    border-color: var(--accent);
+  }
+  .health-chip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .health-chip.is-good {
+    border-color: color-mix(in srgb, var(--green) 48%, var(--line));
+    background: color-mix(in srgb, var(--green) 10%, var(--raised));
+  }
+  .health-chip.is-warn {
+    border-color: color-mix(in srgb, var(--gold) 52%, var(--line));
+    background: color-mix(in srgb, var(--gold) 10%, var(--raised));
+  }
+  .health-chip.is-bad {
+    border-color: color-mix(in srgb, var(--red) 54%, var(--line));
+    background: color-mix(in srgb, var(--red) 10%, var(--raised));
+  }
+  .health-chip.is-muted {
+    border-color: var(--line);
+    background: var(--raised);
+  }
+  .health-chip-body {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .health-key {
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .health-val {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .health-chip.is-good .health-val { color: var(--green); }
+  .health-chip.is-warn .health-val { color: var(--gold); }
+  .health-chip.is-bad .health-val { color: var(--red); }
+  .health-chip.is-muted .health-val { color: var(--muted); }
+  .health-sub {
+    color: var(--muted);
+    font-size: var(--fs-meta);
+  }
+  .health-ring {
+    width: 28px;
+    height: 28px;
+    flex-shrink: 0;
+    display: block;
+  }
+  .health-ring-bg {
+    fill: none;
+    stroke: var(--code-bg);
+    stroke-width: 3.5;
+  }
+  .health-ring-fg {
+    fill: none;
+    stroke: var(--muted);
+    stroke-width: 3.5;
+    stroke-linecap: round;
+  }
+  .health-chip.is-good .health-ring-fg { stroke: var(--green); }
+  .health-chip.is-warn .health-ring-fg { stroke: var(--gold); }
+  .health-chip.is-bad .health-ring-fg { stroke: var(--red); }
+  .health-ring-num {
+    fill: var(--text);
+    font-size: 10.5px;
+    font-weight: 700;
+    font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  }
+  .health-grade {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--muted);
+    background: var(--code-bg);
+  }
+  .health-chip.is-good .health-grade {
+    color: var(--cyan);
+    border-color: color-mix(in srgb, var(--cyan) 50%, var(--line));
+  }
+  .health-chip.is-warn .health-grade {
+    color: var(--gold);
+    border-color: color-mix(in srgb, var(--gold) 50%, var(--line));
+  }
+  .health-chip.is-bad .health-grade {
+    color: var(--red);
+    border-color: color-mix(in srgb, var(--red) 55%, var(--line));
+  }
+  .health-bar-svg {
+    display: block;
+    flex-shrink: 0;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--code-bg);
+  }
+  .health-bar-track { fill: var(--code-bg); }
+  .health-seg-critical { fill: var(--red); }
+  .health-seg-high { fill: var(--orange); }
+  .health-seg-medium { fill: var(--gold); }
+  .health-seg-low { fill: var(--muted); }
+  .health-seg-safe { fill: var(--green); }
+  .health-cov-fill { fill: var(--accent); }
+  .health-chip.is-good .health-cov-fill { fill: var(--green); }
+  .health-chip.is-warn .health-cov-fill { fill: var(--gold); }
+  .health-chip.is-bad .health-cov-fill { fill: var(--red); }
+  .health-chip.is-muted .health-cov-fill { fill: var(--muted); }
+  .health-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--muted);
+  }
+  .health-chip.is-good .health-dot { background: var(--green); }
+  .health-chip.is-warn .health-dot { background: var(--gold); }
+  .health-chip.is-bad .health-dot { background: var(--red); }
+  @media (prefers-reduced-motion: reduce) {
+    .health-strip,
+    .health-chip,
+    .health-ring-fg,
+    .health-bar-svg {
+      scroll-behavior: auto;
+      transform: none;
+    }
+  }
+/* health-strip:end */
