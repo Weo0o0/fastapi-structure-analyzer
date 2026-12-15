@@ -1691,9 +1691,257 @@ function renderLiveLogConfig() {
 const _stOrigRenderAll = renderAll;
 renderAll = function() { _stOrigRenderAll(); applyLiveErrorFlashing(); };
 
+/* health-strip:start */
+const HEALTH_RING_CIRC = 87.96;
+let HEALTH_STATE = { loading: true, audit: null, auth: null, testmap: null, alembic: null };
+let HEALTH_REQ_SEQ = 0;
+
+function buildHealthSevBarSvg(sev, total) {
+  const c = Number(sev && sev.CRITICAL) || 0;
+  const h = Number(sev && sev.HIGH) || 0;
+  const m = Number(sev && sev.MEDIUM) || 0;
+  const l = Number(sev && sev.LOW) || 0;
+  const sum = c + h + m + l;
+  if (!total && !sum) {
+    return `<svg class="health-bar-svg" viewBox="0 0 100 6" preserveAspectRatio="none" height="6" aria-hidden="true"><rect class="health-seg-safe" x="0" y="0" width="100" height="6"/></svg>`;
+  }
+  const denom = sum || total || 1;
+  const items = [
+    ["health-seg-critical", c],
+    ["health-seg-high", h],
+    ["health-seg-medium", m],
+    ["health-seg-low", l],
+  ].filter(([, n]) => n > 0);
+  let x = 0;
+  const rects = items.map(([cls, n], idx) => {
+    const w = idx === items.length - 1 ? Math.max(0, 100 - x) : +((n / denom) * 100).toFixed(2);
+    const out = `<rect class="${cls}" x="${x.toFixed(2)}" y="0" width="${w.toFixed(2)}" height="6"/>`;
+    x += w;
+    return out;
+  }).join("");
+  return `<svg class="health-bar-svg" viewBox="0 0 100 6" preserveAspectRatio="none" height="6" aria-hidden="true"><rect class="health-bar-track" x="0" y="0" width="100" height="6"/>${rects}</svg>`;
+}
+
+function buildHealthStripHtml(state) {
+  const st = state || {};
+  const loading = Boolean(st.loading);
+
+  // 1. 안전 점수 미니 도넛 + 등급 배지
+  const audit = st.audit;
+  let scoreTone = "is-muted";
+  let scoreNumText = "--";
+  let gradeText = "-";
+  let ringOffset = HEALTH_RING_CIRC;
+  let scoreTitle = "코드 진단 모달 열기";
+  if (audit && !audit._error && !audit.error) {
+    const rawScore = Number(audit.score);
+    const score = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, rawScore)) : 0;
+    const grade = String(audit.grade || "-");
+    scoreTone = score >= 85 ? "is-good" : (score >= 60 ? "is-warn" : "is-bad");
+    scoreNumText = String(Math.round(score));
+    gradeText = `${grade}등급`;
+    ringOffset = +(HEALTH_RING_CIRC * (1 - score / 100)).toFixed(2);
+    scoreTitle = `코드 진단 열기 — 안전 점수 ${score}점 (${grade}등급)`;
+  } else if (!loading && audit && (audit._error || audit.error)) {
+    gradeText = "조회 불가";
+    scoreTitle = "코드 진단 열기 — 점수를 불러오지 못했습니다";
+  }
+
+  // 2. 심각도 미니 스택 바 & 진단 건수 칩
+  let sevTone = "is-muted";
+  let sevValHtml = `<span class="health-val">${loading ? "스캔 중" : "조회 불가"}</span>`;
+  let sevBarHtml = `<svg class="health-bar-svg" viewBox="0 0 100 6" preserveAspectRatio="none" height="6" aria-hidden="true"><rect class="health-bar-track" x="0" y="0" width="100" height="6"/></svg>`;
+  let sevTitle = "코드 진단 모달 열기";
+  if (audit && !audit._error && !audit.error) {
+    const sev = audit.by_severity || {};
+    const c = Number(sev.CRITICAL) || 0;
+    const h = Number(sev.HIGH) || 0;
+    const m = Number(sev.MEDIUM) || 0;
+    const l = Number(sev.LOW) || 0;
+    const total = typeof audit.total === "number" ? audit.total : (c + h + m + l);
+    const suspected = typeof audit.suspected === "number"
+      ? audit.suspected
+      : (Array.isArray(audit.findings) ? audit.findings.filter(f => f && f.verdict === "suspected").length : 0);
+    const confirmed = Math.max(0, total - suspected);
+    sevTone = total === 0 ? "is-good" : (c > 0 ? "is-bad" : (h > 0 || m > 0 ? "is-warn" : "is-muted"));
+    sevBarHtml = buildHealthSevBarSvg(sev, total);
+    sevValHtml = total === 0
+      ? `<span class="health-val">안전 · 0건</span>`
+      : `<span class="health-val">${esc(total)}건</span><span class="health-sub">${suspected > 0 ? `의심 ${esc(suspected)}` : `확인 ${esc(confirmed)}`}</span>`;
+    sevTitle = total === 0
+      ? "코드 진단 열기 — 탐지된 위험 없음 (0건)"
+      : `코드 진단 열기 — 총 ${total}건 (치명 ${c} · 높음 ${h} · 중간 ${m} · 낮음 ${l}, 확인 ${confirmed} · 의심 ${suspected})`;
+  }
+
+  // 3. 인증·권한 상태 칩
+  const auth = st.auth;
+  let authTone = "is-muted";
+  let authValHtml = `<span class="health-val">${loading ? "스캔 중" : "조회 불가"}</span>`;
+  let authTitle = "API 심층(인증·인가 매트릭스) 열기";
+  if (auth && !auth._error && !auth.error) {
+    const s = auth.summary || {};
+    const total = Number(s.total) || 0;
+    const pub = Number(s.public) || 0;
+    const authReq = Number(s.auth_required) || 0;
+    const rbac = Number(s.rbac_or_owner) || 0;
+    const unverified = Number(s.unverified) || 0;
+    const warnings = Array.isArray(auth.warnings) ? auth.warnings.length : (Number(s.warnings) || 0);
+    authTone = warnings >= 3 ? "is-bad" : (warnings > 0 || unverified > 0 ? "is-warn" : (total > 0 ? "is-good" : "is-muted"));
+    if (warnings > 0) {
+      authValHtml = `<span class="health-val">경고 ${esc(warnings)}건</span><span class="health-sub">공개 ${esc(pub)}/${esc(total)}</span>`;
+    } else if (unverified > 0) {
+      authValHtml = `<span class="health-val">확인 ${esc(unverified)}건</span><span class="health-sub">공개 ${esc(pub)}/${esc(total)}</span>`;
+    } else {
+      authValHtml = `<span class="health-val">공개 ${esc(pub)}/${esc(total)}</span><span class="health-sub">경고 0</span>`;
+    }
+    authTitle = `API 심층(인증·인가 매트릭스) 열기 — 전체 ${total} · 공개 ${pub} · 로그인 필수 ${authReq} · 권한/소유자 ${rbac} · 확인 필요 ${unverified} · 경고 ${warnings}건`;
+  }
+
+  // 4. 테스트 커버리지 칩
+  const testmap = st.testmap;
+  let testTone = "is-muted";
+  let testValHtml = `<span class="health-val">${loading ? "스캔 중" : "조회 불가"}</span>`;
+  let testPct = 0;
+  let testTitle = "API 심층(테스트 지도) 열기";
+  if (testmap && !testmap._error && !testmap.error) {
+    const s = testmap.summary || {};
+    const covered = Number(s.covered) || 0;
+    const endpoints = Number(s.endpoints) || 0;
+    const tests = Number(s.tests) || 0;
+    const rawPct = s.percent != null ? Number(s.percent) : (endpoints > 0 ? (covered / endpoints) * 100 : 0);
+    testPct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
+    testTone = endpoints === 0 ? "is-muted" : (testPct >= 70 ? "is-good" : (testPct >= 30 ? "is-warn" : "is-bad"));
+    testValHtml = `<span class="health-val">${esc(covered)}/${esc(endpoints)}</span><span class="health-sub">${esc(Math.round(testPct))}%</span>`;
+    testTitle = `API 심층(테스트 지도) 열기 — API ${covered}/${endpoints}개 커버 (${testPct.toFixed(1)}%), 테스트 ${tests}개`;
+  }
+
+  // 5. DB 이력(Drift) 칩
+  const alembic = st.alembic;
+  let dbTone = "is-muted";
+  let dbValHtml = `<span class="health-val">${loading ? "스캔 중" : "조회 불가"}</span>`;
+  let dbTitle = "DB 이력 모달 열기";
+  if (alembic && !alembic._error && !alembic.error) {
+    const initialized = Boolean(alembic.initialized);
+    const revs = Array.isArray(alembic.revisions) ? alembic.revisions.length : 0;
+    const drift = alembic.drift || {};
+    const driftCount = (Array.isArray(drift.unmigrated_tables) ? drift.unmigrated_tables.length : 0)
+      + (Array.isArray(drift.unmigrated_columns) ? drift.unmigrated_columns.length : 0)
+      + (Array.isArray(drift.orphan_tables) ? drift.orphan_tables.length : 0)
+      + (Array.isArray(drift.orphan_columns) ? drift.orphan_columns.length : 0);
+    const isSynced = drift.is_synced !== false && driftCount === 0;
+    if (!initialized) {
+      dbTone = "is-muted";
+      dbValHtml = `<span class="health-val">미초기화</span>`;
+      dbTitle = "DB 이력 모달 열기 — Alembic 이력이 초기화되지 않았습니다";
+    } else if (isSynced) {
+      dbTone = "is-good";
+      dbValHtml = `<span class="health-val">일치</span><span class="health-sub">${esc(revs)}개</span>`;
+      dbTitle = `DB 이력 모달 열기 — 모델과 변경 이력 동기화됨 (리비전 ${revs}개)`;
+    } else {
+      const cnt = driftCount || 1;
+      dbTone = "is-warn";
+      dbValHtml = `<span class="health-val">차이 ${esc(cnt)}건</span><span class="health-sub">${esc(revs)}개</span>`;
+      dbTitle = `DB 이력 모달 열기 — 미반영 스키마 차이 ${cnt}건 감지 (리비전 ${revs}개)`;
+    }
+  }
+
+  return `
+    <span class="health-strip-label">건강·보안</span>
+    <button type="button" class="health-chip health-score ${scoreTone}" data-health-action="audit" title="${esc(scoreTitle)}" aria-label="${esc(scoreTitle)}">
+      <svg class="health-ring" viewBox="0 0 36 36" aria-hidden="true">
+        <circle class="health-ring-bg" cx="18" cy="18" r="14"/>
+        <circle class="health-ring-fg" cx="18" cy="18" r="14" transform="rotate(-90 18 18)" stroke-dasharray="${HEALTH_RING_CIRC}" stroke-dashoffset="${ringOffset}"/>
+        <text class="health-ring-num" x="18" y="18.5" text-anchor="middle" dominant-baseline="central">${esc(scoreNumText)}</text>
+      </svg>
+      <span class="health-chip-body">
+        <span class="health-key">안전 점수</span>
+        <span class="health-grade">${esc(gradeText)}</span>
+      </span>
+    </button>
+    <button type="button" class="health-chip health-sev ${sevTone}" data-health-action="audit" title="${esc(sevTitle)}" aria-label="${esc(sevTitle)}">
+      <span class="health-key">진단</span>
+      ${sevBarHtml}
+      <span class="health-chip-body">${sevValHtml}</span>
+    </button>
+    <button type="button" class="health-chip health-auth ${authTone}" data-health-action="auth" title="${esc(authTitle)}" aria-label="${esc(authTitle)}">
+      <span class="health-dot" aria-hidden="true"></span>
+      <span class="health-key">인증</span>
+      <span class="health-chip-body">${authValHtml}</span>
+    </button>
+    <button type="button" class="health-chip health-test ${testTone}" data-health-action="testmap" title="${esc(testTitle)}" aria-label="${esc(testTitle)}">
+      <span class="health-key">테스트</span>
+      <svg class="health-bar-svg" viewBox="0 0 100 6" preserveAspectRatio="none" height="6" aria-hidden="true">
+        <rect class="health-bar-track" x="0" y="0" width="100" height="6"/>
+        <rect class="health-cov-fill" x="0" y="0" width="${testPct.toFixed(1)}" height="6"/>
+      </svg>
+      <span class="health-chip-body">${testValHtml}</span>
+    </button>
+    <button type="button" class="health-chip health-db ${dbTone}" data-health-action="alembic" title="${esc(dbTitle)}" aria-label="${esc(dbTitle)}">
+      <span class="health-dot" aria-hidden="true"></span>
+      <span class="health-key">DB 이력</span>
+      <span class="health-chip-body">${dbValHtml}</span>
+    </button>
+  `;
+}
+
+function renderHealthStrip() {
+  const el = document.getElementById("healthStrip");
+  if (!el) return;
+  el.innerHTML = buildHealthStripHtml(HEALTH_STATE);
+}
+
+async function fetchHealthEndpoint(url) {
+  try {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) return { _error: true };
+    const data = await res.json();
+    if (!data || typeof data !== "object") return { _error: true };
+    return data;
+  } catch {
+    return { _error: true };
+  }
+}
+
+async function loadHealthStrip(isRefresh = false) {
+  const el = document.getElementById("healthStrip");
+  if (!el) return;
+  const seq = ++HEALTH_REQ_SEQ;
+  if (!isRefresh && HEALTH_STATE.loading) renderHealthStrip();
+  const [audit, auth, testmap, alembic] = await Promise.all([
+    fetchHealthEndpoint("/api/audit"),
+    fetchHealthEndpoint("/api/auth_matrix"),
+    fetchHealthEndpoint("/api/test_map"),
+    fetchHealthEndpoint("/api/alembic"),
+  ]);
+  if (seq !== HEALTH_REQ_SEQ) return;
+  HEALTH_STATE = { loading: false, audit, auth, testmap, alembic };
+  renderHealthStrip();
+}
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-health-action]");
+  if (!btn) return;
+  const action = btn.dataset.healthAction;
+  if (action === "audit") openAudit("findings");
+  else if (action === "auth") openDeepAnalysis("auth");
+  else if (action === "testmap") openDeepAnalysis("testmap");
+  else if (action === "alembic") openAlembic();
+});
+
+const _stOrigLoadMap = typeof loadMap === "function" ? loadMap : null;
+if (_stOrigLoadMap) {
+  loadMap = async function(manual = false) {
+    const out = await _stOrigLoadMap(manual);
+    loadHealthStrip(true);
+    return out;
+  };
+}
+/* health-strip:end */
+
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") ["deepBg", "auditBg", "sandboxBg", "alembicBg", "liveErrBg"].forEach(closeStudioModal);
 });
 
+loadHealthStrip(false);
 pollLiveErrors();
 setInterval(pollLiveErrors, 2000);
