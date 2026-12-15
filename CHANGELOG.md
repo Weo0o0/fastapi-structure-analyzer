@@ -1,3 +1,9 @@
+## 2026-12-15 — 실시간 경보 피드·로그 수준 스파크라인 추가
+
+- 스튜디오 메인 화면 우측 하단에 접이식 실시간 경보 피드 패널을 추가했습니다. 기존 `/api/live_errors`와 `/api/live_errors/logs`(seq 증분 조회)만 사용해 최근 CRITICAL/ERROR/WARNING 경보를 최신 순으로 쌓고, 클릭 시 해당 파일 카드로 이동·강조합니다.
+- 최근 구간의 ERROR/WARNING/INFO 건수 추이를 순수 SVG 스파크라인으로 표시하며, 경보가 없을 때는 「경보 없음」 상태를 보여 줍니다. 새 백엔드 API·의존성은 추가하지 않았습니다.
+- 테스트: `python -m unittest discover -s tests` (523개)
+
 ## 2026-12-11 — 정확도 수정: 오탐 제거·인증 근거 판정·명령 실행 누락·경보 IP 분리·규칙 실패·점수 설명
 
 - SEC-004는 내장 `eval`·`exec`(`builtins.` 포함)만 잡고 `session.exec`·`engine.eval` 같은 속성 호출은 잡지 않습니다. 테스트 파일(`tests/`·`test_*.py`·`*_test.py`·`conftest.py`)에서는 SEC-002·003·004·005·006을 만들지 않습니다.

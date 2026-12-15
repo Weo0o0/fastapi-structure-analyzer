@@ -1697,3 +1697,301 @@ document.addEventListener("keydown", (e) => {
 
 pollLiveErrors();
 setInterval(pollLiveErrors, 2000);
+
+/* live-alert-feed:start */
+const ALERT_FEED_MAX_ITEMS = 12;
+const ALERT_FEED_MAX_LOGS = 300;
+const ALERT_SPARK_BUCKETS = 12;
+const ALERT_SPARK_WINDOW_SEC = 120;
+let ALERT_FEED_COLLAPSED = false;
+let ALERT_FEED_LOGS = [];
+let ALERT_FEED_LOG_SEQ = 0;
+let ALERT_FEED_LAST_LOG_POLL = 0;
+let ALERT_FEED_LOG_INFLIGHT = false;
+let ALERT_FEED_LAST_HTML = "";
+
+function normalizeAlertLevel(raw) {
+  const lv = String(raw || "").trim().toUpperCase();
+  if (lv === "CRITICAL" || lv === "FATAL") return "CRITICAL";
+  if (lv === "ERROR" || lv === "ERR" || lv === "HIGH") return "ERROR";
+  if (lv === "WARNING" || lv === "WARN" || lv === "MEDIUM") return "WARNING";
+  if (lv === "INFO") return "INFO";
+  if (lv === "DEBUG") return "DEBUG";
+  return "ERROR";
+}
+
+function formatAlertTime(item) {
+  const tm = String((item && (item.time_label || item.time)) || "").trim();
+  if (!tm) return "--:--:--";
+  if (tm.includes("T") && tm.length >= 19) return tm.slice(11, 19);
+  const m = tm.match(/\d{2}:\d{2}:\d{2}/);
+  return m ? m[0] : tm;
+}
+
+function collectLiveAlerts(errState, logs, maxItems = ALERT_FEED_MAX_ITEMS) {
+  const items = [];
+  const events = errState && Array.isArray(errState.events) ? errState.events : [];
+  for (const ev of events) {
+    if (!ev || ev.resolved) continue;
+    const level = normalizeAlertLevel(ev.severity);
+    if (level !== "CRITICAL" && level !== "ERROR" && level !== "WARNING") continue;
+    items.push({
+      key: `ev:${ev.id || 0}`,
+      order: Number(ev.id) || 0,
+      ts: Number(ev.ts) || 0,
+      time: formatAlertTime(ev),
+      level,
+      file: String(ev.file || ""),
+      line: Number(ev.line) || 0,
+      summary: String(ev.title || ev.diagnosis || "런타임 오류"),
+      source: "event",
+    });
+  }
+  const logList = Array.isArray(logs) ? logs : [];
+  for (const log of logList) {
+    if (!log) continue;
+    const level = normalizeAlertLevel(log.level);
+    if (level !== "CRITICAL" && level !== "ERROR" && level !== "WARNING") continue;
+    items.push({
+      key: `log:${log.id || 0}`,
+      order: Number(log.id) || 0,
+      ts: Number(log.ts) || 0,
+      time: formatAlertTime(log),
+      level,
+      file: String(log.file || ""),
+      line: 1,
+      summary: String(log.message || log.logger || "로그 경보"),
+      source: "log",
+    });
+  }
+  items.sort((a, b) => (b.ts - a.ts) || (b.order - a.order));
+  return items.slice(0, maxItems);
+}
+
+function buildLogSparklineBuckets(errState, logs, nowSec = Date.now() / 1000, bucketCount = ALERT_SPARK_BUCKETS) {
+  const count = Math.max(2, Number(bucketCount) || ALERT_SPARK_BUCKETS);
+  const buckets = Array.from({ length: count }, () => ({ err: 0, warn: 0, info: 0 }));
+  const points = [];
+  const logList = Array.isArray(logs) ? logs : [];
+  for (const log of logList) {
+    if (!log) continue;
+    const lv = normalizeAlertLevel(log.level);
+    const kind = (lv === "CRITICAL" || lv === "ERROR") ? "err" : (lv === "WARNING" ? "warn" : (lv === "INFO" ? "info" : ""));
+    if (!kind) continue;
+    points.push({ ts: Number(log.ts) || 0, kind });
+  }
+  const events = errState && Array.isArray(errState.events) ? errState.events : [];
+  for (const ev of events) {
+    if (!ev || ev.resolved) continue;
+    const lv = normalizeAlertLevel(ev.severity);
+    const kind = (lv === "CRITICAL" || lv === "ERROR") ? "err" : (lv === "WARNING" ? "warn" : "");
+    if (!kind) continue;
+    points.push({ ts: Number(ev.ts) || 0, kind });
+  }
+  const end = Number(nowSec) || (Date.now() / 1000);
+  const validTs = points.map(p => p.ts).filter(t => t > 0);
+  const oldest = validTs.length ? Math.min(...validTs) : end;
+  const span = Math.min(3600, Math.max(ALERT_SPARK_WINDOW_SEC, end - oldest));
+  const start = end - span;
+  const totals = { err: 0, warn: 0, info: 0 };
+  for (const p of points) {
+    let idx = count - 1;
+    if (p.ts > 0) {
+      idx = Math.floor(((p.ts - start) / span) * count);
+      if (idx < 0) idx = 0;
+      if (idx >= count) idx = count - 1;
+    }
+    buckets[idx][p.kind] += 1;
+    totals[p.kind] += 1;
+  }
+  return { buckets, totals };
+}
+
+function buildLogSparklineSvg(sparkData) {
+  const buckets = (sparkData && Array.isArray(sparkData.buckets) && sparkData.buckets.length >= 2)
+    ? sparkData.buckets
+    : [{ err: 0, warn: 0, info: 0 }, { err: 0, warn: 0, info: 0 }];
+  const totals = (sparkData && sparkData.totals) || { err: 0, warn: 0, info: 0 };
+  const w = 240, h = 40, padX = 6, padTop = 5, padBottom = 5;
+  const plotW = w - padX * 2;
+  const plotH = h - padTop - padBottom;
+  const n = buckets.length;
+  let maxVal = 1;
+  for (const b of buckets) {
+    if (b.err > maxVal) maxVal = b.err;
+    if (b.warn > maxVal) maxVal = b.warn;
+    if (b.info > maxVal) maxVal = b.info;
+  }
+  const series = ["info", "warn", "err"].map(kind => {
+    const coords = buckets.map((b, i) => {
+      const x = (padX + (i / (n - 1)) * plotW).toFixed(1);
+      const y = (padTop + plotH - ((b[kind] || 0) / maxVal) * plotH).toFixed(1);
+      return [x, y, b[kind] || 0];
+    });
+    const pts = coords.map(c => `${c[0]},${c[1]}`).join(" ");
+    let dot = "";
+    if (totals[kind] > 0) {
+      let last = coords[coords.length - 1];
+      for (let i = coords.length - 1; i >= 0; i--) {
+        if (coords[i][2] > 0) { last = coords[i]; break; }
+      }
+      dot = `<circle class="af-spark-dot af-spark-${kind}" cx="${last[0]}" cy="${last[1]}" r="2.2" />`;
+    }
+    return `<polyline class="af-spark-line af-spark-${kind}" points="${pts}" />${dot}`;
+  }).join("");
+  const label = `최근 로그 수준 추이: ERROR ${totals.err}건, WARNING ${totals.warn}건, INFO ${totals.info}건`;
+  return `<svg class="af-spark-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="${esc(label)}">` +
+    `<line class="af-spark-grid" x1="${padX}" y1="${(padTop + plotH / 2).toFixed(1)}" x2="${w - padX}" y2="${(padTop + plotH / 2).toFixed(1)}" />` +
+    `<line class="af-spark-base" x1="${padX}" y1="${padTop + plotH}" x2="${w - padX}" y2="${padTop + plotH}" />` +
+    series +
+    `</svg>`;
+}
+
+function buildAlertFeedHtml(errState, logs, collapsed = false, nowSec = Date.now() / 1000) {
+  const alerts = collectLiveAlerts(errState, logs);
+  const spark = buildLogSparklineBuckets(errState, logs, nowSec);
+  const alertCount = alerts.length;
+  const hasErr = alerts.some(a => a.level === "CRITICAL" || a.level === "ERROR");
+  const hasWarn = alerts.some(a => a.level === "WARNING");
+  const statusCls = hasErr ? "af-status-err" : (hasWarn ? "af-status-warn" : "af-status-ok");
+  const lvClassMap = { CRITICAL: "critical", ERROR: "error", WARNING: "warning" };
+  const listHtml = alertCount
+    ? `<ul class="af-list">${alerts.map(item => {
+        const lvCls = lvClassMap[item.level] || "error";
+        const targetAttr = item.file
+          ? `data-af-file="${esc(item.file)}" data-af-line="${Number(item.line) || 0}"`
+          : `data-af-open-modal="1"`;
+        return `<li class="af-row"><button type="button" class="af-item af-lv-${lvCls}" ${targetAttr}>` +
+          `<span class="af-meta"><span class="af-lv-tag af-lv-${lvCls}">${esc(item.level)}</span>` +
+          `<span class="af-time mono">${esc(item.time)}</span>` +
+          `${item.file ? `<span class="af-file mono text-path">${esc(item.file)}</span>` : ""}</span>` +
+          `<span class="af-msg">${esc(item.summary)}</span>` +
+          `</button></li>`;
+      }).join("")}</ul>`
+    : `<div class="af-empty">경보 없음</div>`;
+  return `
+    <div class="af-head">
+      <div class="af-head-left">
+        <span class="af-dot ${statusCls}" aria-hidden="true"></span>
+        <span class="af-title">실시간 경보</span>
+        <span class="af-count ${statusCls}">${alertCount}</span>
+      </div>
+      <div class="af-head-actions">
+        <button type="button" class="af-head-btn" data-af-open-modal="1">상세</button>
+        <button type="button" class="af-head-btn" data-af-toggle="1" aria-expanded="${collapsed ? "false" : "true"}" aria-controls="liveAlertFeedBody">${collapsed ? "펼치기" : "접기"}</button>
+      </div>
+    </div>
+    <div class="af-body" id="liveAlertFeedBody"${collapsed ? " hidden" : ""}>
+      <div class="af-spark-wrap">
+        <div class="af-spark-head">
+          <span>로그 추이</span>
+          <span class="af-spark-legend">
+            <span class="af-leg af-leg-err">ERROR ${spark.totals.err}</span>
+            <span class="af-leg af-leg-warn">WARN ${spark.totals.warn}</span>
+            <span class="af-leg af-leg-info">INFO ${spark.totals.info}</span>
+          </span>
+        </div>
+        ${buildLogSparklineSvg(spark)}
+      </div>
+      <div aria-live="polite">${listHtml}</div>
+    </div>
+  `;
+}
+
+function renderAlertFeed() {
+  const root = document.getElementById("liveAlertFeed");
+  if (!root) return;
+  root.classList.toggle("is-collapsed", ALERT_FEED_COLLAPSED);
+  // 10초 단위로 버킷 끝을 맞춰 평상시 2초 폴링마다 불필요한 DOM 교체를 막습니다.
+  const quantizedNow = Math.ceil(Date.now() / 10000) * 10;
+  const html = buildAlertFeedHtml(LIVE_ERR_STATE, ALERT_FEED_LOGS, ALERT_FEED_COLLAPSED, quantizedNow);
+  if (html === ALERT_FEED_LAST_HTML) return;
+  ALERT_FEED_LAST_HTML = html;
+  root.innerHTML = html;
+}
+
+async function pollAlertFeedLogs(force = false) {
+  const now = Date.now();
+  if (ALERT_FEED_LOG_INFLIGHT) return;
+  if (!force && ALERT_FEED_LAST_LOG_POLL && (now - ALERT_FEED_LAST_LOG_POLL) < 1500) return;
+  ALERT_FEED_LOG_INFLIGHT = true;
+  ALERT_FEED_LAST_LOG_POLL = now;
+  try {
+    const res = await fetch(`/api/live_errors/logs?after=${ALERT_FEED_LOG_SEQ}&limit=200`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data || data.error) return;
+    const nextSeq = Number(data.seq) || 0;
+    if (nextSeq < ALERT_FEED_LOG_SEQ) {
+      ALERT_FEED_LOGS = [];
+      ALERT_FEED_LOG_SEQ = 0;
+      ALERT_FEED_LOG_INFLIGHT = false;
+      return pollAlertFeedLogs(true);
+    }
+    ALERT_FEED_LOG_SEQ = nextSeq || ALERT_FEED_LOG_SEQ;
+    if (Array.isArray(data.logs) && data.logs.length) {
+      ALERT_FEED_LOGS = ALERT_FEED_LOGS.concat(data.logs);
+      if (ALERT_FEED_LOGS.length > ALERT_FEED_MAX_LOGS) {
+        ALERT_FEED_LOGS.splice(0, ALERT_FEED_LOGS.length - ALERT_FEED_MAX_LOGS);
+      }
+    }
+    renderAlertFeed();
+  } catch {} finally {
+    ALERT_FEED_LOG_INFLIGHT = false;
+  }
+}
+
+function focusAlertFile(filePath, line = 0) {
+  if (!filePath) return;
+  const card = Array.from(document.querySelectorAll(".node-card"))
+    .find(el => el.dataset && el.dataset.file === filePath);
+  if (card && typeof card.scrollIntoView === "function") {
+    const reduced = typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    card.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center", inline: "center" });
+  }
+  if (typeof selectFile === "function") selectFile(filePath, Number(line) || 0);
+  if (typeof _afOrigApplyFlash === "function") _afOrigApplyFlash();
+  if (card) {
+    card.classList.remove("alert-feed-ping");
+    void card.offsetWidth;
+    card.classList.add("alert-feed-ping");
+    setTimeout(() => card.classList.remove("alert-feed-ping"), 1200);
+  }
+}
+
+function onAlertFeedSync() {
+  renderAlertFeed();
+  pollAlertFeedLogs(false);
+}
+
+document.addEventListener("click", (e) => {
+  const toggleBtn = e.target.closest("[data-af-toggle]");
+  if (toggleBtn) {
+    ALERT_FEED_COLLAPSED = !ALERT_FEED_COLLAPSED;
+    ALERT_FEED_LAST_HTML = "";
+    renderAlertFeed();
+    const nextBtn = document.querySelector("#liveAlertFeed [data-af-toggle]");
+    if (nextBtn) nextBtn.focus();
+    return;
+  }
+  const fileBtn = e.target.closest("[data-af-file]");
+  if (fileBtn) {
+    focusAlertFile(fileBtn.dataset.afFile, Number(fileBtn.dataset.afLine) || 0);
+    return;
+  }
+  const modalBtn = e.target.closest("[data-af-open-modal]");
+  if (modalBtn && typeof openLiveErrors === "function") {
+    openLiveErrors();
+  }
+});
+
+const _afOrigApplyFlash = typeof applyLiveErrorFlashing === "function" ? applyLiveErrorFlashing : null;
+if (_afOrigApplyFlash) {
+  applyLiveErrorFlashing = function() {
+    _afOrigApplyFlash();
+    onAlertFeedSync();
+  };
+}
+renderAlertFeed();
+pollAlertFeedLogs(true);
+/* live-alert-feed:end */
