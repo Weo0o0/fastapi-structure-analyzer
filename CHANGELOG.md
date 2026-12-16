@@ -4,6 +4,12 @@
 - 좌측 전체 파일 코드 창에 실행 줄 강조·참조 위치 강조·노란 곡선 점선 화살표 SVG(`prefers-reduced-motion` 존중)를 표시하고, 우측 강의 보드에 자동 재생 컨트롤·호출 스택·강사 해설·단계 바로가기·참조 흐름 사슬·실시간 메모리 상자(읽기/저장 구분)를 2단 분할로 배치했습니다.
 - 분석 대상 코드를 import/실행하지 않고 읽기 전용 AST 정적 분석만으로 같은 프로젝트 내 다른 `.py` 파일의 `BaseModel`(상속 필드 포함), `Annotated` 별칭, `Depends` 함수(`yield` 포함)·클래스(`__init__`)까지 추적해 원본 파일:줄과 현재 파일의 `import` 줄 화살표를 함께 연결합니다.
 - `/api/xray` 응답은 기존 최상위 키(`meta`, `source_lines`, `flowchart`, `simulation`, `oneliners`, `sql_translations`, `call_relay`)를 모두 유지한 채 `lecture` 필드를 추가해 FastAPI 서버와 `--legacy` 서버가 동일한 JSON을 반환합니다.
+- 테스트: `python -m unittest discover -s tests` (534개)
+
+## 2026-12-15 — 실시간 경보 피드·로그 수준 스파크라인 추가
+
+- 스튜디오 메인 화면 우측 하단에 접이식 실시간 경보 피드 패널을 추가했습니다. 기존 `/api/live_errors`와 `/api/live_errors/logs`(seq 증분 조회)만 사용해 최근 CRITICAL/ERROR/WARNING 경보를 최신 순으로 쌓고, 클릭 시 해당 파일 카드로 이동·강조합니다.
+- 최근 구간의 ERROR/WARNING/INFO 건수 추이를 순수 SVG 스파크라인으로 표시하며, 경보가 없을 때는 「경보 없음」 상태를 보여 줍니다. 새 백엔드 API·의존성은 추가하지 않았습니다.
 - 테스트: `python -m unittest discover -s tests` (527개)
 
 ## 2026-12-15 — 메인 상단 프로젝트 건강·보안 계기판 스트립 추가
