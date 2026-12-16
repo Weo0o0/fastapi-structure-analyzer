@@ -15,7 +15,7 @@ import sys
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import local_guard  # Host 헤더 검사(DNS 리바인딩 차단) 공용 도우미
 from frontend_loader import render_page, send_static  # 화면(HTML/CSS/JS)은 devtools/frontend/ 폴더의 파일입니다
@@ -689,6 +689,643 @@ def build_call_relay(root: Path, rel_path: str, fn: ast.FunctionDef | ast.AsyncF
     return relay_items
 
 
+# ---------------------------------------------------------------------------
+# 코드 강의(참조 추적): 줄마다 읽는 변수·참조하는 정의(다른 파일 포함)를 단계별로 보여 줍니다.
+# 분석 대상은 import/실행하지 않고, 프로젝트 안 .py 파일만 ast.parse로 읽습니다.
+# ---------------------------------------------------------------------------
+_HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options"}
+_DEP_CALLS = {"Depends", "Security"}
+_IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+
+
+def _lit(node: ast.AST | None) -> Any:
+    return node.value if isinstance(node, ast.Constant) else None
+
+
+def _sample_val(type_str: str, name: str = "", default_val: Any = None) -> Any:
+    if default_val is not None:
+        return default_val
+    low = (type_str + " " + name).lower()
+    if "bool" in low:
+        return True
+    if "int" in low or any(k in low for k in ("id", "price", "skip", "limit")):
+        return 0 if "skip" in low else 10 if "limit" in low else 18000 if "price" in low else 1
+    if "float" in low:
+        return 4.5
+    if "isbn" in low:
+        return "978-89-12345-67-8"
+    if "email" in low:
+        return "user@example.com"
+    if "pass" in low or "secret" in low or "token" in low:
+        return "[MASKED]"
+    if "author" in low or "user" in low:
+        return "김개발"
+    if "title" in low or "name" in low:
+        return "파이썬 백엔드 입문"
+    return f"sample_{name or 'val'}"
+
+
+def _dep_call_target(node: ast.AST | None) -> str | None:
+    """Depends(x) / Security(x) 호출에서 대상 이름(또는 빈 문자열)을 꺼냅니다."""
+    if not (isinstance(node, ast.Call) and _u(node.func).split(".")[-1] in _DEP_CALLS):
+        return None
+    dep = _u(node.args[0]) if node.args else ""
+    for kw in node.keywords:
+        if kw.arg == "dependency":
+            dep = _u(kw.value)
+    return dep
+
+
+def _annotated_parts(node: ast.AST | None) -> dict[str, Any] | None:
+    """Annotated[T, Depends(x)] → {inner_type: T, dep: x | "" (Depends()) | None (Depends 없음)}"""
+    if not (isinstance(node, ast.Subscript) and _u(node.value).split(".")[-1] == "Annotated"):
+        return None
+    sl = node.slice
+    if not isinstance(sl, ast.Tuple) or len(sl.elts) < 2:
+        return None
+    dep = None
+    for meta in sl.elts[1:]:
+        found = _dep_call_target(meta)
+        if found is not None:
+            dep = found
+            break
+    return {"inner_type": _u(sl.elts[0]), "dep": dep}
+
+
+def _unwrap_type_name(type_str: str) -> str:
+    """Optional[Foo] / Foo | None 에서 핵심 클래스 이름을 꺼냅니다."""
+    t = (type_str or "").strip()
+    m = re.fullmatch(r"(?:typing\.)?Optional\[(.+)\]", t)
+    if m:
+        t = m.group(1).strip()
+    if "|" in t:
+        parts = [p.strip() for p in t.split("|") if p.strip() != "None"]
+        if len(parts) == 1:
+            t = parts[0]
+    return t
+
+
+def _field_default(node: ast.AST | None) -> Any:
+    """`= 3`, `= Field(default=3)`, `= Field(3)`, `= Query(10)` 의 기본값(상수만)"""
+    if isinstance(node, ast.Call):
+        for kw in node.keywords:
+            if kw.arg == "default":
+                return _lit(kw.value)
+        return _lit(node.args[0]) if node.args and _lit(node.args[0]) is not Ellipsis else None
+    return _lit(node)
+
+
+def _module_symbols(tree: ast.Module) -> dict[str, dict[str, Any]]:
+    """파일 최상위의 import·클래스(필드/__init__)·Annotated 별칭·함수를 모읍니다."""
+    syms: dict[str, dict[str, Any]] = {"imports": {}, "classes": {}, "aliases": {}, "funcs": {}}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            for al in node.names:
+                syms["imports"][al.asname or al.name] = {
+                    "line": node.lineno, "module": node.module or "", "level": node.level, "orig": al.name,
+                }
+        elif isinstance(node, ast.Import):
+            for al in node.names:
+                key = al.asname or al.name.split(".")[0]
+                syms["imports"][key] = {
+                    "line": node.lineno, "module": al.name if al.asname else al.name.split(".")[0], "level": 0, "orig": "",
+                }
+        elif isinstance(node, ast.ClassDef):
+            fields, init = [], None
+            for item in node.body:
+                if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                    fields.append({"name": item.target.id, "type": _u(item.annotation) or "Any", "default": _field_default(item.value)})
+                elif isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "__init__":
+                    args = item.args.args
+                    pads = [None] * (len(args) - len(item.args.defaults)) + list(item.args.defaults)
+                    params = [
+                        {"name": a.arg, "type": _u(a.annotation) or "Any", "default": _field_default(d)}
+                        for a, d in zip(args, pads) if a.arg != "self"
+                    ]
+                    for a, d in zip(item.args.kwonlyargs, item.args.kw_defaults):
+                        params.append({"name": a.arg, "type": _u(a.annotation) or "Any", "default": _field_default(d)})
+                    assigns = [s.lineno for s in item.body if isinstance(s, (ast.Assign, ast.AnnAssign))]
+                    init = {"line": item.lineno, "params": params, "assign_line": assigns[0] if assigns else item.lineno}
+            syms["classes"][node.name] = {
+                "name": node.name, "line": node.lineno,
+                "bases": [_u(b).split(".")[-1] for b in node.bases], "fields": fields, "init": init,
+            }
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            target = node.targets[0] if isinstance(node, ast.Assign) and len(node.targets) == 1 else getattr(node, "target", None)
+            parts = _annotated_parts(node.value)
+            if isinstance(target, ast.Name) and parts:
+                syms["aliases"][target.id] = {"name": target.id, "line": node.lineno, **parts}
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield_ln = next((s.lineno for s in ast.walk(node) if isinstance(s, (ast.Yield, ast.YieldFrom))), 0)
+            syms["funcs"][node.name] = {"name": node.name, "line": node.lineno, "yield_line": yield_ln}
+    return syms
+
+
+def _module_to_rels(module: str, level: int, cur_rel: str, py_paths: set[str]) -> list[str]:
+    """import 문의 모듈 이름 → 프로젝트 안 .py 경로 후보 (프로젝트 밖은 py_paths에 없으므로 자동 제외)"""
+    if level:
+        base = PurePosixPath(cur_rel).parent
+        for _ in range(level - 1):
+            base = base.parent
+        parts = [p for p in base.parts if p not in ("", ".")] + (module.split(".") if module else [])
+    else:
+        parts = module.split(".") if module else []
+    if not parts:
+        return []
+    stem = "/".join(parts)
+    cands = [stem + ".py", stem + "/__init__.py"]
+    found = [c for c in cands if c in py_paths]
+    if not found and not level:
+        # 프로젝트 루트가 패키지 루트보다 위일 때 (예: backend/app/...)
+        found = sorted(p for p in py_paths if any(p.endswith("/" + c) for c in cands))[:1]
+    return found
+
+
+def _make_resolver(root: Path, rel_path: str, py_paths: set[str]):
+    """현재 파일 기준으로 이름을 정의 위치(같은 파일 줄 또는 다른 파일:줄)로 해석하는 함수를 만듭니다."""
+    root_res = root.resolve()
+    cache: dict[str, dict[str, Any] | None] = {}
+    by_name: dict[str, list[dict[str, Any]]] | None = None
+
+    def load(rel: str) -> dict[str, Any] | None:
+        if rel not in cache:
+            cache[rel] = None
+            target = (root / rel).resolve()
+            try:
+                target.relative_to(root_res)
+                cache[rel] = _module_symbols(ast.parse(codemap.mask_code_secrets(target.read_text(encoding="utf-8", errors="replace"))))
+            except (OSError, ValueError, SyntaxError):
+                pass
+        return cache[rel]
+
+    def project_local(module: str, level: int) -> bool:
+        top = (module or "").split(".")[0]
+        return bool(level) or any(top in p.split("/")[:-1] or p.split("/")[-1] == top + ".py" for p in py_paths)
+
+    def by_name_lookup(name: str) -> dict[str, Any] | None:
+        nonlocal by_name
+        if by_name is None:
+            by_name = {}
+            for p in sorted(py_paths):
+                s = load(p)
+                for kind in ("classes", "aliases", "funcs"):
+                    for nm, info in (s or {}).get(kind, {}).items():
+                        by_name.setdefault(nm, []).append({"file": p, "kind": kind, "info": info})
+        hits = by_name.get(name, [])
+        return hits[0] if len(hits) == 1 else None
+
+    def module_file(imp: dict[str, Any], from_rel: str = rel_path) -> str:
+        """`from app.services import book_service` / `import x` 처럼 모듈 자체를 가져온 경우 그 파일"""
+        mod = ".".join(p for p in (imp["module"], imp["orig"]) if p)
+        rels = _module_to_rels(mod, imp["level"], from_rel, py_paths)
+        return rels[0] if rels else ""
+
+    def lookup(rel: str, name: str, depth: int = 0) -> dict[str, Any] | None:
+        syms = load(rel)
+        if not syms or depth > 4:
+            return None
+        if "." in name:
+            head, tail = name.split(".", 1)
+            imp = syms["imports"].get(head)
+            if imp:
+                mf = module_file(imp, rel)
+                if mf:
+                    return lookup(mf, tail, depth + 1)
+            return None
+        for kind in ("classes", "aliases", "funcs"):
+            if name in syms[kind]:
+                return {"file": rel, "kind": kind, "info": syms[kind][name]}
+        imp = syms["imports"].get(name)
+        if imp and imp["orig"]:
+            for target in _module_to_rels(imp["module"], imp["level"], rel, py_paths):
+                hit = lookup(target, imp["orig"], depth + 1)
+                if hit:
+                    return hit
+            if project_local(imp["module"], imp["level"]):
+                return by_name_lookup(imp["orig"])
+        return None
+
+    def class_info(hit: dict[str, Any], depth: int = 0) -> dict[str, Any]:
+        """클래스 필드에 같은 프로젝트 부모 클래스 필드를 합치고, Pydantic 여부를 판정합니다."""
+        info = hit["info"]
+        fields: list[dict[str, Any]] = []
+        is_pyd = any("BaseModel" in b or "Schema" in b for b in info["bases"])
+        for b in info["bases"]:
+            parent = lookup(hit["file"], b) if depth < 4 else None
+            if parent and parent["kind"] == "classes":
+                p_info = class_info(parent, depth + 1)
+                is_pyd = is_pyd or p_info["is_pydantic"]
+                fields.extend(p_info["fields"])
+        own = {f["name"] for f in info["fields"]}
+        fields = [f for f in fields if f["name"] not in own] + info["fields"]
+        return {**info, "fields": fields, "is_pydantic": is_pyd}
+
+    cur = load(rel_path) or {"imports": {}, "classes": {}, "aliases": {}, "funcs": {}}
+
+    def sym(name: str, from_rel: str = rel_path, fallback_def_line: int = 0) -> dict[str, Any] | None:
+        """→ {hit, def_line(현재 파일에서 화살표가 가리킬 줄), file/file_line(외부 원본), module_file}"""
+        cleaned = _unwrap_type_name(name)
+        if not cleaned or not all(_IDENT_RE.fullmatch(p) for p in cleaned.split(".")):
+            return None
+        hit = lookup(from_rel, cleaned)
+        head = cleaned.split(".", 1)[0]
+        imp = cur["imports"].get(head)
+        if hit is None and (from_rel != rel_path or imp is None):
+            return None
+        external = bool(hit and hit["file"] != rel_path)
+        if imp and (external or hit is None):
+            def_line = imp["line"]
+        elif external and fallback_def_line:
+            def_line = fallback_def_line
+        elif hit:
+            def_line = hit["info"]["line"]
+        else:
+            def_line = 0
+        return {
+            "name": cleaned, "hit": hit,
+            "def_line": def_line,
+            "file": hit["file"] if external else "", "file_line": hit["info"]["line"] if external else 0,
+            "module": imp["module"] if imp else "",
+            "module_file": module_file(imp) if imp and hit is None and "." not in cleaned else "",
+        }
+
+    return sym, lookup, class_info
+
+
+def _loc(s: dict[str, Any]) -> str:
+    return f"{s['file']}:{s['file_line']}" if s.get("file") else f"{s['def_line']}번 줄"
+
+
+def _explain_stmt(raw: str) -> str:
+    for key, text in (
+        (".commit(", "대기 중인 변경을 DB에 확정(COMMIT)합니다."),
+        (".rollback(", "DB 변경을 되돌립니다."),
+        (".refresh(", "DB가 채운 id 등 최신값을 객체에 다시 읽어 옵니다."),
+        (".add(", "새 객체를 DB 저장 대기열에 올립니다."),
+        (".delete(", "대상을 삭제 대기열에 올립니다."),
+        (".execute(", "SQL 문을 실행합니다."),
+        (".query(", "DB에서 데이터를 조회합니다."),
+    ):
+        if key in raw:
+            return text
+    return ""
+
+
+def build_lecture(root: Path, rel_path: str, fn: ast.FunctionDef | ast.AsyncFunctionDef, proj_data: dict[str, Any]) -> list[dict[str, Any]]:
+    """강사가 코드를 짚어 가며 설명하듯 단계(step)마다 실행 줄·참조(refs)·참조 사슬(chain)·메모리(read/write)를 만듭니다."""
+    py_paths = {f["path"] for f in proj_data["files"]} | {rel_path}
+    sym, lookup, class_info = _make_resolver(root, rel_path, py_paths)
+    steps: list[dict[str, Any]] = []
+    mem: dict[str, dict[str, Any]] = {}
+
+    def ref(s: dict[str, Any], kind: str, label: str, name: str = "") -> dict[str, Any]:
+        return {
+            "name": name or s["name"], "def_line": s["def_line"], "kind": kind,
+            "label": label, "file": s.get("file", ""), "file_line": s.get("file_line", 0),
+        }
+
+    def node(role: str, name: str, line: int, detail: str, s: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {
+            "role": role, "name": _clip_snippet(name, 60), "line": line, "detail": detail,
+            "file": (s or {}).get("file", ""), "file_line": (s or {}).get("file_line", 0),
+        }
+
+    def add_step(
+        stage: str, label: str, line: int, stack: list[str], title: str, script: str,
+        refs: list[dict[str, Any]], chain: list[dict[str, Any]],
+        read: set[str] | None = None, write: set[str] | None = None,
+    ):
+        read, write = read or set(), write or set()
+        memory = [{
+            "name": v["name"], "var_key": k, "type": v["type"], "def_line": v["def_line"], "origin": v["origin"],
+            "fields": [dict(f) for f in v["fields"]],
+            "access": "write" if k in write else ("read" if k in read else "idle"),
+        } for k, v in mem.items()]
+        steps.append({
+            "step_no": len(steps) + 1, "stage": stage, "stage_label": label, "line": line, "call_stack": stack,
+            "lecture_title": title, "lecture_script": script, "refs": refs[:6], "chain": chain[:6], "memory": memory,
+        })
+
+    # 엔드포인트 정보 (메서드·경로·상태 코드)
+    method, path, status = "", "", "200"
+    for dec in fn.decorator_list:
+        if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr.lower() in _HTTP_METHODS:
+            method = dec.func.attr.upper()
+            path = str(_lit(dec.args[0]) if dec.args and _lit(dec.args[0]) is not None else "/")
+            status = "201" if method == "POST" else "200"
+            for kw in dec.keywords:
+                if kw.arg == "status_code":
+                    m = re.search(r"\d{3}", _u(kw.value))
+                    status = m.group(0) if m else status
+            break
+    ep = next((e for f in proj_data["files"] if f["path"] == rel_path for e in f["endpoints"] if e["func_name"] == fn.name), None)
+    if ep:
+        path = ep.get("full_path") or path
+    dec_line = fn.decorator_list[0].lineno if fn.decorator_list else fn.lineno
+    route = f"{method} {path}" if method else f"{fn.name}()"
+
+    add_step(
+        "REQUEST", "1. 입구 도착", dec_line, ["클라이언트 요청", f"FastAPI 라우터 ({route})" if method else f"{fn.name}() 호출"],
+        f"자, 먼저 {dec_line}번 줄 입구로 요청이 들어왔습니다." if method else f"{fn.lineno}번 줄 `{fn.name}()`가 호출되었습니다.",
+        (f"클라이언트가 '{route}' 주소로 요청을 보내면 FastAPI는 데코레이터(@) 주소표를 훑어봅니다. {dec_line}번 줄이 일치하므로 "
+         f"{fn.lineno}번 줄 `{fn.name}()`를 담당자로 지목하고, 실행 전에 괄호 안의 재료(매개변수)부터 준비합니다.")
+        if method else f"파이썬이 {fn.lineno}번 줄의 `{fn.name}()`를 호출하면서 매개변수 재료부터 순서대로 준비합니다.",
+        [{"name": fn.name, "def_line": fn.lineno, "kind": "담당 함수", "label": f"{fn.name}()로 연결", "file": "", "file_line": 0}] if dec_line != fn.lineno else [],
+        [node("외부 요청", route, dec_line, "브라우저/curl 요청 도착" if method else "호출자에서 실행"), node("담당 함수", f"{fn.name}()", fn.lineno, f"{fn.lineno}번 줄 함수 발견")],
+    )
+
+    # 매개변수 검문소(GATE): 별칭 해독 → 의존성/스키마 원본(다른 파일 포함)까지 추적
+    prep = [f"{fn.name}() 준비 중"]
+    args = fn.args.args
+    pads = [None] * (len(args) - len(fn.args.defaults)) + list(fn.args.defaults)
+    all_params = list(zip(args, pads)) + list(zip(fn.args.kwonlyargs, fn.args.kw_defaults))
+    for a, d in all_params:
+        if a.arg in ("self", "cls"):
+            continue
+        ann = _u(a.annotation) or "Any"
+        inline = _annotated_parts(a.annotation)
+        alias, alias_s = None, None
+        if inline:
+            alias = {"name": ann, "line": fn.lineno, **inline}
+        else:
+            s = sym(ann)
+            if s and s["hit"] and s["hit"]["kind"] == "aliases":
+                alias, alias_s = s["hit"]["info"], s
+        dep = alias.get("dep") if alias and alias.get("dep") is not None else _dep_call_target(d)
+        cls_name = alias["inner_type"] if alias else ann
+        dep_name = dep or (cls_name if dep == "" else "")
+
+        # 외부 별칭이 참조하는 의존성/클래스는 별칭 정의 파일 기준으로도 추적 (화살표는 현재 파일의 별칭 import 줄로 연결)
+        alias_origin = alias_s["hit"]["file"] if alias_s and alias_s["hit"] else rel_path
+        alias_arrow_line = alias_s["def_line"] if alias_s else 0
+        dep_s = sym(dep_name) if dep_name else None
+        if dep_name and (not dep_s or not dep_s["hit"]) and alias_origin != rel_path:
+            dep_s = sym(dep_name, from_rel=alias_origin, fallback_def_line=alias_arrow_line) or dep_s
+        cls_s = sym(cls_name)
+        if (not cls_s or not cls_s["hit"]) and alias_origin != rel_path:
+            cls_s = sym(cls_name, from_rel=alias_origin, fallback_def_line=alias_arrow_line) or cls_s
+        decl = f"{a.arg}: {ann}" + (f" = {_u(d)}" if d is not None else "")
+
+        if alias:  # 별칭 해독 단계
+            a_loc = _loc(alias_s) if alias_s else f"{fn.lineno}번 줄"
+            dep_txt = f"Depends({dep})" if dep is not None else "메타데이터"
+            add_step(
+                "GATE", f"2. {alias['name'][:24]} 해독", alias_s["def_line"] if alias_s and not alias_s["file"] else fn.lineno, prep + [f"{alias['name'][:24]} 해독"],
+                f"'{a.arg}: {alias['name']}'의 정체를 찾으러 {a_loc}로 갑니다.",
+                f"{fn.lineno}번 줄의 `{a.arg}` 타입 `{alias['name']}`은 {a_loc}에 정의된 `Annotated[{cls_name}, {dep_txt}]`의 별명입니다. "
+                + (f"그래서 FastAPI는 본 함수 실행 전에 `{dep_name}`을(를) 먼저 실행해 `{a.arg}` 상자를 채웁니다." if dep_name else "타입은 그대로 쓰고 추가 정보만 붙습니다."),
+                ([ref(alias_s, "타입 별칭(Annotated)", f"{alias['name']} 정의")] if alias_s else [])
+                + [{"name": a.arg, "def_line": fn.lineno, "kind": "요청 위치", "label": f"{a.arg} 매개변수", "file": "", "file_line": 0}],
+                [node("매개변수", decl, fn.lineno, f"{fn.lineno}번 줄에서 필요"),
+                 node("별명 해독", alias["name"], alias_s["def_line"] if alias_s else fn.lineno, f"Annotated[{cls_name}, {dep_txt}]", alias_s)],
+            )
+
+        dep_kind = dep_s["hit"]["kind"] if dep_s and dep_s["hit"] else ""
+        cls_hit = cls_s["hit"] if cls_s and cls_s["hit"] and cls_s["hit"]["kind"] == "classes" else None
+        cls_full = class_info(cls_hit) if cls_hit else None
+
+        if dep_kind == "funcs":  # Depends(get_db) — yield 대여 여부까지
+            info = dep_s["hit"]["info"]
+            src = _loc(dep_s)
+            y_ln = info["yield_line"]
+            how = f"{y_ln}번 줄 yield로 대여 → 응답 뒤 정리" if y_ln else "return 값 주입"
+            mem[a.arg] = {
+                "name": f"{a.arg} ({cls_name})", "type": cls_name, "def_line": fn.lineno,
+                "origin": f"{src} {dep_name}()가 {'yield로 대여' if y_ln else '반환'}",
+                "fields": [{"k": "자원", "v": cls_name}, {"k": "출처", "v": f"{dep_name}() @ {src}"}, {"k": "방식", "v": how}],
+            }
+            local_jump = not dep_s["file"]
+            add_step(
+                "GATE", f"2. {dep_name}() 점프", (y_ln or info["line"]) if local_jump else fn.lineno, prep + [f"Depends({dep_name}) 실행"],
+                f"잠깐! {src} `{dep_name}()`로 점프해서 '{a.arg}' 자원을 빌려옵니다.",
+                f"`{decl}`를 보고 FastAPI는 본 함수보다 먼저 {src}의 `{dep_name}()`를 실행합니다. "
+                + (f"{dep_name}() 안의 yield가 만든 `{cls_name}` 자원을 `{a.arg}` 상자에 잠깐 빌려주고, 응답이 끝나면 다시 돌아가 finally 등으로 정리합니다."
+                   if y_ln else f"{dep_name}()가 돌려준 값이 `{a.arg}` 상자에 꽂힙니다."),
+                [ref(dep_s, "의존성 함수", f"{dep_name}() 정의"), {"name": a.arg, "def_line": fn.lineno, "kind": "주입 대상", "label": f"{fn.name}({a.arg})", "file": "", "file_line": 0}],
+                [node("의존성 선언", f"Depends({dep_name})", fn.lineno, f"{fn.name}() 실행 전 필요"),
+                 node("함수 점프", f"{dep_name}()", dep_s["def_line"], how, dep_s),
+                 node("메모리 저장", f"변수 {a.arg}", fn.lineno, "함수 안에서 바로 사용")],
+                write={a.arg},
+            )
+        elif dep_kind == "classes" and dep_s["hit"]["info"].get("init"):  # Depends() 클래스 — __init__ 파라미터
+            c_full = class_info(dep_s["hit"])
+            init = c_full["init"]
+            src = _loc(dep_s)
+            fields = [{"k": p["name"], "v": repr(_sample_val(p["type"], p["name"], p["default"]))} for p in init["params"]][:8]
+            summary = ", ".join(f"self.{f['k']}={f['v']}" for f in fields)
+            mem[a.arg] = {
+                "name": f"{a.arg} ({dep_name} 객체)", "type": dep_name, "def_line": fn.lineno,
+                "origin": f"{src} {dep_name}.__init__()가 조립", "fields": fields,
+            }
+            local_jump = not dep_s["file"]
+            add_step(
+                "GATE", f"2. {dep_name}.__init__ 실행", init["assign_line"] if local_jump else fn.lineno, prep + [f"{dep_name}.__init__() 실행"],
+                f"{src} {dep_name}.__init__()가 요청 값을 검증하고 '{a.arg}' 상자를 만듭니다.",
+                f"FastAPI가 URL 쿼리에서 값을 꺼내 Query 규칙을 검사한 뒤 `{dep_name}.__init__`을 자동 실행합니다. `{summary or '필드 없음'}`가 객체 칸에 저장되어 `{a.arg}` 상자가 됩니다.",
+                [ref(dep_s, "의존성 클래스", f"{dep_name} 설계도")],
+                [node("URL 쿼리", "?" + "&".join(f"{f['k']}={f['v']}" for f in fields), fn.lineno, "Query 검증 통과"),
+                 node("생성자 실행", f"{dep_name}.__init__()", dep_s["def_line"], summary or "인자 없음", dep_s),
+                 node("메모리 저장", f"변수 {a.arg}", fn.lineno, f"{a.arg}.필드로 꺼내 씀")],
+                write={a.arg},
+            )
+        elif dep is not None:  # 해석 못 한 외부 의존성
+            mem[a.arg] = {
+                "name": f"{a.arg} ({cls_name})", "type": cls_name, "def_line": fn.lineno,
+                "origin": f"Depends({dep_name or ''}) 주입",
+                "fields": [{"k": "출처", "v": f"{dep_name or cls_name}() 실행 결과"}],
+            }
+            add_step(
+                "GATE", f"2. Depends({(dep_name or '')[:20]})", fn.lineno, prep + [f"Depends({dep_name})"],
+                f"의존성 `{dep_name or cls_name}`가 먼저 실행되어 '{a.arg}' 상자를 채웁니다.",
+                f"`{decl}`를 보고 FastAPI가 프로젝트 밖(라이브러리)에 정의된 `{dep_name or cls_name}`를 먼저 실행하고, 결과를 `{a.arg}`에 꽂아 줍니다.",
+                [ref(dep_s, "외부 도구(import)", f"{dep_s['module']}에서 가져옴")] if dep_s else [],
+                [node("의존성 호출", f"{dep_name or cls_name}()", dep_s["def_line"] if dep_s else fn.lineno, "라이브러리에서 실행", dep_s),
+                 node("메모리 저장", f"변수 {a.arg}", fn.lineno, f"{cls_name} 타입으로 주입")],
+                write={a.arg},
+            )
+        elif cls_full and cls_full["is_pydantic"]:  # BaseModel 스키마 검문소
+            src = _loc(cls_s)
+            fields = [{"k": f["name"], "v": repr(_sample_val(f["type"], f["name"], f["default"]))} for f in cls_full["fields"]][:8]
+            mem[a.arg] = {
+                "name": f"{a.arg} ({cls_name} 스키마)", "type": cls_name, "def_line": fn.lineno,
+                "origin": f"{src} {cls_name}(BaseModel) 검증 통과", "fields": fields,
+            }
+            names = ", ".join(f"{f['name']}: {f['type']}" for f in cls_full["fields"][:6]) or "필드 없음"
+            add_step(
+                "GATE", f"2. {cls_name} 검문소", cls_s["def_line"] if not cls_s["file"] else fn.lineno, prep + [f"Pydantic({cls_name}) 검증"],
+                f"요청 JSON이 {src} '{cls_name}' 검문소를 통과해 '{a.arg}' 객체가 됩니다.",
+                f"매개변수 `{a.arg}: {cls_name}`을 보고 FastAPI는 {src}의 `{cls_name}(BaseModel)` 설계도({names})를 펼칩니다. "
+                f"필수 필드가 다 있는지, 타입이 맞는지 검사하고 통과하면 `{a.arg}` 메모리 상자에 담습니다.",
+                [ref(cls_s, "Pydantic 스키마", f"{cls_name} 설계도"), {"name": a.arg, "def_line": fn.lineno, "kind": "주입 대상", "label": f"{fn.name}({a.arg})", "file": "", "file_line": 0}],
+                [node("요청 JSON", "HTTP Body", dec_line, "클라이언트가 보낸 JSON"),
+                 node("스키마 검증", cls_name, cls_s["def_line"], ", ".join(f["k"] for f in fields) + " 규칙 검사", cls_s),
+                 node("메모리 저장", f"변수 {a.arg}", fn.lineno, f"{a.arg}.{fields[0]['k'] if fields else 'field'}로 접근")],
+                write={a.arg},
+            )
+        else:  # 경로/쿼리 매개변수
+            mem[a.arg] = {
+                "name": f"{a.arg} ({ann})", "type": ann, "def_line": fn.lineno,
+                "origin": f"{fn.lineno}줄 매개변수(URL/쿼리에서 추출)",
+                "fields": [{"k": a.arg, "v": repr(_sample_val(ann, a.arg, _field_default(d)))}],
+            }
+
+    ready = list(mem)
+    stack = ["FastAPI 라우터" if method else "호출자", f"{fn.name}()"]
+    add_step(
+        "FUNC", "3. 본문 진입", fn.lineno, stack,
+        f"재료 준비 끝! 이제 {fn.lineno}번 줄 `{fn.name}()` 본문 안으로 들어갑니다.",
+        f"메모리 상자를 보세요. `{', '.join(ready) or '매개변수 없음'}` 재료가 준비되었습니다. 이제 본문을 위에서 아래로 한 줄씩 밟으며 각 변수가 어디서 값을 가져오는지 확인합니다.",
+        [], [node("준비된 재료", ", ".join(ready) or "없음", fn.lineno, "검증·주입 완료"), node("함수 시작", f"{fn.name}()", fn.lineno, "본문 실행 시작")],
+        read=set(ready),
+    )
+
+    for stmt in fn.body:
+        if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str):
+            continue
+        raw = _u(stmt).splitlines()[0] if _u(stmt) else ""
+        refs: list[dict[str, Any]] = []
+        chain: list[dict[str, Any]] = []
+        read: set[str] = set()
+        seen: set[tuple[str, int]] = set()
+
+        def add_ref(r: dict[str, Any]):
+            key = (r["name"], r["def_line"])
+            if key not in seen and r["def_line"] and r["def_line"] != stmt.lineno:
+                seen.add(key)
+                refs.append(r)
+
+        attrs, names, calls = [], [], []
+        for sub in ast.walk(stmt):
+            if isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and (sub.value.id, sub.attr) not in attrs:
+                attrs.append((sub.value.id, sub.attr))
+            elif isinstance(sub, ast.Call) and _u(sub.func) not in calls:
+                calls.append(_u(sub.func))
+            elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load) and sub.id not in names:
+                names.append(sub.id)
+
+        mem_attrs: dict[str, list[str]] = {}
+        for obj, attr in attrs:
+            if obj in mem:
+                mem_attrs.setdefault(obj, []).append(attr)
+        for obj, attr_list in mem_attrs.items():  # 같은 객체의 여러 칸은 카드 하나로 묶습니다
+            read.add(obj)
+            m = mem[obj]
+            label = f"{obj}." + " · ".join(attr_list)
+            add_ref({"name": label, "def_line": m["def_line"], "kind": "객체 속성 참조", "label": f"{m['origin']}의 칸", "file": "", "file_line": 0})
+            chain.append(node("객체 속성 참조", label, m["def_line"], f"{m['origin']}에서 값 꺼냄"))
+        for obj, attr in attrs:
+            if obj not in mem:
+                s = sym(obj)
+                hit = lookup(s["module_file"], attr) if s and s["module_file"] else None
+                if hit:  # 모듈.함수 (예: book_service.create_book) → 원본 파일:줄
+                    t = {**s, "name": f"{obj}.{attr}", "file": hit["file"], "file_line": hit["info"]["line"]}
+                    add_ref(ref(t, "다른 파일 함수", f"{obj}.{attr} 정의"))
+                    chain.append(node("다른 파일 함수", f"{obj}.{attr}()", s["def_line"], f"{_loc(t)}에 정의", t))
+        for nm in names:
+            if nm in mem:
+                if nm not in read:
+                    read.add(nm)
+                    m = mem[nm]
+                    add_ref({"name": nm, "def_line": m["def_line"], "kind": "변수 참조", "label": f"{m['def_line']}줄 '{nm}' 상자에서 읽음", "file": "", "file_line": 0})
+                    chain.append(node("변수 참조", nm, m["def_line"], m["origin"]))
+                continue
+            s = sym(nm)
+            if not s or any(r["name"].startswith(nm + ".") for r in refs):
+                continue
+            kind = {"classes": "클래스 설계도", "aliases": "타입 별칭(Annotated)", "funcs": "함수 정의"}.get(s["hit"]["kind"] if s["hit"] else "", "외부 도구(import)")
+            if s["hit"] and s["hit"]["kind"] == "classes" and class_info(s["hit"])["is_pydantic"]:
+                kind = "Pydantic 스키마"
+            detail = f"{_loc(s)}에 정의" if s["hit"] else f"{s['module'] or nm}에서 가져옴"
+            add_ref(ref(s, kind, detail))
+            chain.append(node(kind, nm, s["def_line"], detail, s))
+
+        intro = ""
+        if refs:
+            intro = "이 줄은 " + ", ".join(
+                f"`{r['name']}`(→ {r['file'] + ':' + str(r['file_line']) if r['file'] else str(r['def_line']) + '번 줄'} {r['kind']})"
+                for r in refs[:3]
+            ) + "을(를) 참조합니다. "
+
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)) and getattr(stmt, "value", None) is not None:
+            lhs = ", ".join(_u(t) for t in stmt.targets) if isinstance(stmt, ast.Assign) else _u(stmt.target)
+            rhs = _u(stmt.value)
+            base = lhs.split(".")[0].split("[")[0]
+            read.discard(lhs)
+            if base in mem and base != lhs:  # 객체 필드 수정
+                mem[base]["fields"] = [f for f in mem[base]["fields"] if f["k"] != lhs.split(".", 1)[-1]] + [{"k": lhs.split(".", 1)[-1], "v": _clip_snippet(rhs, 52)}]
+                key = base
+            else:
+                key = lhs
+                mem[lhs] = {"name": f"{lhs} (지역 변수)", "type": "계산 결과", "def_line": stmt.lineno, "origin": f"{stmt.lineno}줄에서 계산·저장", "fields": [{"k": lhs, "v": _clip_snippet(rhs, 52)}]}
+            chain += [node("현재 줄 실행", raw, stmt.lineno, _explain_stmt(raw) or "계산 수행"), node("메모리 저장", f"변수 {lhs}", stmt.lineno, f"'{lhs}' 상자에 결과 보관")]
+            call_note = f" 내부적으로 `{calls[0]}()`를 호출해 결과를 얻은 뒤," if calls else ""
+            add_step(
+                "FUNC", f"4. {lhs[:20]} 저장", stmt.lineno, stack,
+                f"{stmt.lineno}번 줄: 참조한 값으로 계산해서 `{lhs}` 상자에 담습니다.",
+                f"{stmt.lineno}번 줄을 보세요. {intro}{call_note} 오른쪽 `{_clip_snippet(rhs, 60)}`의 결과를 `{lhs}` 상자에 저장합니다. 아래 줄에서는 `{lhs}` 이름으로 이 값을 꺼내 씁니다.",
+                refs, chain[-6:], read, {key},
+            )
+        elif isinstance(stmt, ast.If):
+            cond = _u(stmt.test)
+            has_raise = any(isinstance(s, ast.Raise) for s in ast.walk(stmt))
+            chain.append(node("조건 판정", f"if {cond}", stmt.lineno, "참이면 에러 중단, 거짓이면 통과" if has_raise else "참/거짓에 따라 분기"))
+            add_step(
+                "FUNC", "4. 조건 검문(if)", stmt.lineno, stack, f"{stmt.lineno}번 줄: `if {_clip_snippet(cond, 40)}:` 검문소를 확인합니다.",
+                f"{stmt.lineno}번 줄은 검문소입니다. {intro}"
+                + (f"`{cond}`가 참이면 안쪽 raise로 즉시 멈추고 에러 응답을 보냅니다. 정상 데이터라면 거짓이 되어 다음 줄로 넘어갑니다." if has_raise
+                   else f"`{cond}`가 참일 때만 안쪽 들여쓰기 코드를 실행합니다."),
+                refs, chain[-6:], read,
+            )
+        elif isinstance(stmt, ast.Return):
+            ret = _u(stmt.value) or "None"
+            chain.append(node("최종 반환", f"return {ret}", stmt.lineno, f"JSON으로 변환해 HTTP {status} 응답" if method else "호출자에게 반환"))
+            add_step(
+                "RESPONSE", f"5. 응답 반환({status})" if method else "5. 결과 반환", stmt.lineno, stack + ([f"JSON 직렬화 ({status})"] if method else []),
+                f"마무리! {stmt.lineno}번 줄에서 `{_clip_snippet(ret, 36)}`을 돌려줍니다.",
+                f"마지막 {stmt.lineno}번 줄 `return`입니다. {intro}" + (f"최종 결과를 FastAPI가 JSON으로 포장해 HTTP `{status}` 상태 코드와 함께 보냅니다." if method else "결과를 호출한 쪽으로 돌려줍니다."),
+                refs, chain[-6:], read,
+            )
+        elif isinstance(stmt, ast.Try):
+            has_yield = any(isinstance(s, ast.Yield) for s in ast.walk(stmt))
+            chain.append(node("예외 안전망", "try → yield → finally" if has_yield else "try → except", stmt.lineno, "자원 대여 후 정리 보장" if has_yield else "에러 시 안전 복구"))
+            add_step(
+                "FUNC", "4. try 안전망", stmt.lineno, stack + ["try 안전망"], f"{stmt.lineno}번 줄: 안전망(try) 안에서 실행합니다.",
+                f"{stmt.lineno}번 줄의 `try`는 안전장치입니다. {intro}" + ("yield로 자원을 빌려주고, 끝나면 finally에서 무조건 정리합니다." if has_yield else "오류가 나면 except 블록에서 복구합니다."),
+                refs, chain[-6:], read,
+            )
+        elif isinstance(stmt, ast.For):
+            tgt, it = _u(stmt.target), _u(stmt.iter)
+            chain.append(node("반복 실행", f"for {tgt} in {it}", stmt.lineno, "목록을 하나씩 꺼내 반복"))
+            add_step(
+                "FUNC", "4. 반복 처리(for)", stmt.lineno, stack, f"{stmt.lineno}번 줄: `{it}` 항목을 하나씩 `{tgt}`에 꺼내 반복합니다.",
+                f"{stmt.lineno}번 줄은 반복문입니다. {intro}`{it}`에서 항목을 하나씩 `{tgt}` 이름으로 꺼내 안쪽 코드를 차례대로 실행합니다.",
+                refs, chain[-6:], read,
+            )
+        elif isinstance(stmt, ast.Raise):
+            exc = _u(stmt.exc) or "예외"
+            chain.append(node("예외 중단", f"raise {exc}", stmt.lineno, "흐름 중단 후 에러 전달"))
+            add_step(
+                "FUNC", "4. 예외 발생(raise)", stmt.lineno, stack, f"{stmt.lineno}번 줄: `{_clip_snippet(exc, 40)}` 예외를 발생시킵니다.",
+                f"{stmt.lineno}번 줄에서 `{_clip_snippet(exc, 56)}` 예외를 일으켜 현재 함수 실행을 즉시 중단하고 호출자/FastAPI 예외 처리기로 넘깁니다.",
+                refs, chain[-6:], read,
+            )
+        else:
+            chain.append(node("함수/메서드 실행", raw, stmt.lineno, _explain_stmt(raw) or "명령 실행"))
+            write = {v for v in read if v in mem} if any(k in raw for k in (".commit(", ".add(", ".refresh(", ".delete(")) else set()
+            add_step(
+                "FUNC", f"4. {calls[0].split('.')[-1][:20] if calls else '명령'} 실행", stmt.lineno, stack, f"{stmt.lineno}번 줄: `{_clip_snippet(raw, 48)}`을 실행합니다.",
+                f"{stmt.lineno}번 줄을 실행합니다. {intro}{_explain_stmt(raw) or '앞에서 준비한 값으로 작업을 처리합니다.'}",
+                refs, chain[-6:], read, write,
+            )
+
+    if steps[-1]["stage"] != "RESPONSE":
+        add_step(
+            "RESPONSE", "5. 종료", getattr(fn, "end_lineno", fn.lineno), stack + ["완료"], f"`{fn.name}()` 실행을 모두 마쳤습니다.",
+            f"{fn.name}()의 마지막 줄까지 실행하고 호출자에게 돌아갑니다.", [], [node("완료", f"{fn.name}() 종료", fn.lineno, f"상태: {status}" if method else "반환")],
+        )
+    return steps
+
+
 def dissect_function(root: Path, rel_path: str, func_name: str = "", lineno: int = 0) -> dict[str, Any]:
     target = (root / rel_path).resolve()
     target.relative_to(root.resolve())
@@ -724,6 +1361,7 @@ def dissect_function(root: Path, rel_path: str, func_name: str = "", lineno: int
         "oneliners": dissect_oneliners(fn, lines),
         "sql_translations": translate_orm_to_sql(fn, model_to_table),
         "call_relay": build_call_relay(root, rel_path, fn, proj_data),
+        "lecture": {"file": rel_path, "lines": lines, "steps": build_lecture(root, rel_path, fn, proj_data)},
     }
 
 

@@ -62,7 +62,7 @@
       <option value="">API 경로 추적</option>
     </select>
 
-    <!-- @tier xray --><button class="btn btn-primary" onclick="openXrayPicker()" title="함수 내부 순서도·변수 변신·한 줄 해부·SQL 번역">함수 해부실</button><!-- @end -->
+    <!-- @tier xray --><button class="btn btn-primary" onclick="openXrayPicker()" title="함수 내부 코드 강의(참조 추적)·한 줄 해부·SQL 번역·호출 추적">함수 해부실</button><!-- @end -->
 
     <div class="more-wrap" id="moreWrap">
       <button type="button" class="btn btn-ghost" id="btnMore" aria-expanded="false" aria-haspopup="menu" aria-controls="moreMenu" onclick="toggleMoreMenu(event)" title="나머지 도구">더 보기</button>
@@ -233,8 +233,7 @@
       </div>
     </div>
     <div class="xray-tabs">
-      <button class="xtab active" data-xtab="flow" onclick="setXrayTab('flow')">실행 순서</button>
-      <button class="xtab" data-xtab="sim" onclick="setXrayTab('sim')">값이 바뀌는 과정</button>
+      <button class="xtab active" data-xtab="lecture" onclick="setXrayTab('lecture')">코드 강의 (참조 추적)</button>
       <button class="xtab" data-xtab="oneliner" onclick="setXrayTab('oneliner')">한 줄씩 읽기</button>
       <button class="xtab" data-xtab="sql" onclick="setXrayTab('sql')">DB 질문으로 번역</button>
       <button class="xtab" data-xtab="relay" onclick="setXrayTab('relay')">이 함수가 부르는 함수</button>
