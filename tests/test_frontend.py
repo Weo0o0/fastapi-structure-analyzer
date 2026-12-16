@@ -691,7 +691,7 @@ class UiPolishFrameTests(unittest.TestCase):
     def test_fixed_korean_copy_and_xray_tabs(self):
         for tok in ("빈 패키지 파일 숨김", "기본키", "외래키"):
             self.assertIn(tok, self.html, tok)
-        for tab in ("실행 순서", "값이 바뀌는 과정", "한 줄씩 읽기", "DB 질문으로 번역", "이 함수가 부르는 함수"):
+        for tab in ("코드 강의 (참조 추적)", "한 줄씩 읽기", "DB 질문으로 번역", "이 함수가 부르는 함수"):
             self.assertIn(tab, self.html, tab)
         for tok in ("지도를 불러오지 못했습니다", "다시 시도", "이 프로젝트에서 테이블 설계를 찾지 못했습니다", "기본키"):
             self.assertIn(tok, self.js, tok)
@@ -1021,15 +1021,15 @@ class UiPolishDeepTests(unittest.TestCase):
             self.assertIsNone(re.search(r"[\u2460-\u2473↻📂]", js), name)
 
     def test_xray_tabs_orm_empty_text_tokens_and_tree_active_ring(self):
-        for label in ("실행 순서", "값이 바뀌는 과정", "한 줄씩 읽기", "DB 질문으로 번역", "이 함수가 부르는 함수"):
+        for label in ("코드 강의 (참조 추적)", "한 줄씩 읽기", "DB 질문으로 번역", "이 함수가 부르는 함수"):
             self.assertIn(label, self.xray_js)
         sql_block = self.xray_js.split('if (XRAY_TAB === "sql")', 1)[1].split('if (XRAY_TAB === "relay")', 1)[0]
         self.assertNotIn("⑤", sql_block)
         self.assertNotIn("#8dffbe", self.xray_js)
         self.assertNotIn("#101723", self.xray_js)
         self.assertNotIn("#101723", self.xray_css)
-        self.assertIn(".flow-dot", self.xray_css)
-        self.assertIn("flow-dot", self.xray_js)
+        self.assertIn(".xl-workspace", self.xray_css)
+        self.assertIn("xrayRefSvg", self.xray_js)
         active_rule = self.xray_css.split(".tree-file-row.active", 1)[1].split("}", 1)[0]
         self.assertNotIn("rgba(0, 229, 255", active_rule)
         self.assertIn("outline: 2px solid var(--accent)", active_rule)

@@ -189,11 +189,21 @@ loadFileTree();
 
 /* ================== 함수 해부실 ================== */
 let XRAY_DATA = null;
-let XRAY_TAB = "flow";
-let XRAY_FLOW_MODE = "all";
-let XRAY_SIM_IDX = 0;
-let XRAY_SIM_TIMER = null;
+let XRAY_TAB = "lecture";
+let XRAY_LECTURE_STEP = 0;
+let XRAY_LECTURE_SPEED = 3200;
+let XRAY_LECTURE_TIMER = null;
+let XRAY_LECTURE_REF_STATE = null;
 let XRAY_CATALOG = null;
+
+function xrayReducedMotion() {
+  return Boolean(typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+}
+
+function xrayScheduleArrows() {
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(drawXrayRefArrows);
+  else drawXrayRefArrows();
+}
 
 async function ensureXrayCatalog() {
   const res = await fetch("/api/xray_list");
@@ -231,16 +241,19 @@ async function openXrayPicker() {
 }
 
 async function openXray(filePath, funcName, line = 0) {
-  stopXraySim();
+  stopXrayLecture();
   document.getElementById("xrayBg").classList.add("open");
-  document.getElementById("xrayBody").innerHTML = `<div class="empty-state"><b>${esc(funcName)}()</b> 함수 내부 구조를 불러오는 중...</div>`;
+  const body = document.getElementById("xrayBody");
+  body.classList.remove("is-lecture");
+  delete body.dataset.lectureKey;
+  body.innerHTML = `<div class="empty-state"><b>${esc(funcName)}()</b> 함수 내부 구조를 불러오는 중...</div>`;
   if (!XRAY_CATALOG) await ensureXrayCatalog();
   const res = await fetch(`/api/xray?path=${encodeURIComponent(filePath)}&func=${encodeURIComponent(funcName)}&line=${encodeURIComponent(line)}`);
   const data = await res.json();
-  if (data.error) { document.getElementById("xrayBody").innerHTML = `<div class="empty-state" style="color:var(--red);">${esc(data.error)}</div>`; return; }
+  if (data.error) { body.innerHTML = `<div class="empty-state" style="color:var(--red);">${esc(data.error)}</div>`; return; }
   XRAY_DATA = data;
-  XRAY_FLOW_MODE = "all";
-  XRAY_SIM_IDX = 0;
+  XRAY_LECTURE_STEP = 0;
+  XRAY_LECTURE_REF_STATE = null;
   document.getElementById("xrayTitle").textContent = `${data.meta.is_async ? "async " : ""}${data.meta.name}() — ${data.meta.file}:${data.meta.line}`;
   const sel = document.getElementById("xrayFuncSelect");
   const targetVal = JSON.stringify({ file: data.meta.file, name: data.meta.name, line: data.meta.line });
@@ -249,97 +262,305 @@ async function openXray(filePath, funcName, line = 0) {
   renderXrayTab();
 }
 
-function onXraySelectChange(raw) { if (!raw) return; try { const o = JSON.parse(raw); openXray(o.file, o.name, o.line); } catch {} }
-function closeXray() { stopXraySim(); document.getElementById("xrayBg").classList.remove("open"); }
+function onXraySelectChange(raw) { if (!raw) return; stopXrayLecture(); try { const o = JSON.parse(raw); openXray(o.file, o.name, o.line); } catch {} }
+function closeXray() { stopXrayLecture(); document.getElementById("xrayBg").classList.remove("open"); }
 function xrayJumpToSource() { if (!XRAY_DATA) return; closeXray(); jumpCode(XRAY_DATA.meta.file, XRAY_DATA.meta.line); }
-function setXrayTab(tab) { stopXraySim(); XRAY_TAB = tab; document.querySelectorAll(".xtab").forEach(b => b.classList.toggle("active", b.dataset.xtab === tab)); renderXrayTab(); }
+function setXrayTab(tab) {
+  stopXrayLecture();
+  XRAY_TAB = tab;
+  document.querySelectorAll(".xtab").forEach(b => b.classList.toggle("active", b.dataset.xtab === tab));
+  renderXrayTab();
+}
 
 function updateXrayTabBadges() {
   if (!XRAY_DATA) return;
-  const counts = { flow: XRAY_DATA.flowchart.length, sim: XRAY_DATA.simulation.length, oneliner: XRAY_DATA.oneliners.length, sql: XRAY_DATA.sql_translations.length, relay: XRAY_DATA.call_relay.length };
-  const labels = { flow: "실행 순서", sim: "값이 바뀌는 과정", oneliner: "한 줄씩 읽기", sql: "DB 질문으로 번역", relay: "이 함수가 부르는 함수" };
+  const lecSteps = (XRAY_DATA.lecture && Array.isArray(XRAY_DATA.lecture.steps)) ? XRAY_DATA.lecture.steps : [];
+  const counts = { lecture: lecSteps.length, oneliner: XRAY_DATA.oneliners.length, sql: XRAY_DATA.sql_translations.length, relay: XRAY_DATA.call_relay.length };
+  const labels = { lecture: "코드 강의 (참조 추적)", oneliner: "한 줄씩 읽기", sql: "DB 질문으로 번역", relay: "이 함수가 부르는 함수" };
   document.querySelectorAll(".xtab").forEach(b => {
     const k = b.dataset.xtab;
+    if (!labels[k]) return;
     b.textContent = counts[k] > 0 ? `${labels[k]} (${counts[k]})` : labels[k];
   });
+}
+
+function formatXrayRefTag(r) {
+  if (r.file && r.file_line) {
+    const base = String(r.file).split("/").pop();
+    return `${r.name} (${base}:${r.file_line})`;
+  }
+  return r.name || "";
+}
+
+function formatXrayChainLoc(c) {
+  if (c.file && c.file_line) {
+    const base = String(c.file).split("/").pop();
+    return `${base}:${c.file_line}`;
+  }
+  return `${c.line}줄`;
+}
+
+function highlightXrayLectureLines(curLine, refs = []) {
+  const view = document.getElementById("xrayCodeView");
+  if (!view) return;
+  view.querySelectorAll(".xl-cline").forEach(el => {
+    el.classList.remove("active-line", "ref-line");
+  });
+  view.querySelectorAll(".xl-tag-slot").forEach(el => { el.innerHTML = ""; });
+
+  const curEl = document.getElementById("XL" + curLine);
+  if (curEl) {
+    curEl.classList.add("active-line");
+    const slot = document.getElementById("XLT" + curLine);
+    if (slot) slot.innerHTML = `<span class="xl-tag cur">▶ 실행 중</span>`;
+  }
+
+  const refEls = [];
+  (refs || []).forEach(r => {
+    if (!r.def_line || r.def_line === curLine) return;
+    const rel = document.getElementById("XL" + r.def_line);
+    if (rel) {
+      refEls.push(rel);
+      rel.classList.add("ref-line");
+      const slot = document.getElementById("XLT" + r.def_line);
+      if (slot && !slot.innerHTML) {
+        const fullTitle = r.file && r.file_line ? `${r.name} (${r.file}:${r.file_line})` : (r.name || "");
+        slot.innerHTML = `<span class="xl-tag ref" title="${esc(fullTitle)}">참조: ${esc(formatXrayRefTag(r))}</span>`;
+      }
+    }
+  });
+
+  if (curEl) {
+    const scroller = document.getElementById("xrayCodeScroll");
+    const behavior = xrayReducedMotion() ? "auto" : "smooth";
+    if (scroller && typeof scroller.scrollTo === "function" && scroller.clientHeight > 0) {
+      const spanEls = [curEl, ...refEls];
+      const minTop = Math.min(...spanEls.map(el => el.offsetTop));
+      const maxBot = Math.max(...spanEls.map(el => el.offsetTop + el.offsetHeight));
+      const targetTop = (maxBot - minTop <= scroller.clientHeight - 40)
+        ? Math.max(0, minTop - (scroller.clientHeight - (maxBot - minTop)) / 2)
+        : Math.max(0, curEl.offsetTop - (scroller.clientHeight - curEl.offsetHeight) / 2);
+      // 좌측 SVG 화살표 여백(0~38px)이 가려지지 않도록 가로 스크롤은 항상 0으로 유지합니다.
+      scroller.scrollTo({ top: targetTop, left: 0, behavior });
+    } else if (typeof curEl.scrollIntoView === "function") {
+      curEl.scrollIntoView({ block: "center", inline: "nearest", behavior });
+    }
+  }
+
+  XRAY_LECTURE_REF_STATE = { curLine, refs: refs || [] };
+  xrayScheduleArrows();
+}
+
+function drawXrayRefArrows() {
+  const svg = document.getElementById("xrayRefSvg");
+  const inner = document.getElementById("xrayCodeInner");
+  if (!svg || !inner) return;
+  const st = XRAY_LECTURE_REF_STATE;
+  if (!st || !st.curLine || !st.refs || !st.refs.length) {
+    svg.innerHTML = "";
+    return;
+  }
+
+  const ir = inner.getBoundingClientRect();
+  const curEl = document.getElementById("XL" + st.curLine);
+  if (!curEl) { svg.innerHTML = ""; return; }
+  const cr = curEl.getBoundingClientRect();
+  const y1 = cr.top - ir.top + cr.height / 2;
+  const reduced = xrayReducedMotion();
+
+  const defs = `
+    <defs>
+      <marker id="xrayRefArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+        <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--gold)" />
+      </marker>
+    </defs>
+  `;
+
+  let paths = "";
+  const usedTargets = new Set();
+  st.refs.forEach((r, idx) => {
+    if (!r.def_line || r.def_line === st.curLine || usedTargets.has(r.def_line)) return;
+    usedTargets.add(r.def_line);
+    const tEl = document.getElementById("XL" + r.def_line);
+    if (!tEl) return;
+    const tr = tEl.getBoundingClientRect();
+    const y2 = tr.top - ir.top + tr.height / 2;
+    const xAnchor = 35;
+    const curveX = Math.max(5, 22 - idx * 7);
+    const pid = "xlref_" + idx;
+    const d = `M ${xAnchor} ${y1} C ${curveX} ${y1}, ${curveX} ${y2}, ${xAnchor} ${y2}`;
+    paths += `<path id="${pid}" d="${d}" fill="none" stroke="var(--gold)" stroke-width="2.2" stroke-dasharray="4 3" marker-end="url(#xrayRefArr)" />`;
+    if (!reduced) {
+      paths += `<circle r="3.5" fill="var(--gold)"><animateMotion dur="1.15s" repeatCount="indefinite"><mpath href="#${pid}" /></animateMotion></circle>`;
+    }
+  });
+
+  svg.innerHTML = paths ? (defs + paths) : "";
+}
+
+function renderXrayLecture() {
+  const body = document.getElementById("xrayBody");
+  const lecture = XRAY_DATA && XRAY_DATA.lecture;
+  const steps = (lecture && Array.isArray(lecture.steps)) ? lecture.steps : [];
+  if (!steps.length) {
+    body.classList.remove("is-lecture");
+    delete body.dataset.lectureKey;
+    body.innerHTML = `<div class="empty-state">코드 강의를 진행할 실행 단계가 없습니다.</div>`;
+    return;
+  }
+
+  body.classList.add("is-lecture");
+  const meta = XRAY_DATA.meta || {};
+  const lectureKey = `${meta.file || ""}:${meta.name || ""}:${meta.line || 0}`;
+  if (body.dataset.lectureKey !== lectureKey || !document.getElementById("xrayCodeView") || !document.getElementById("xrayBoardPane")) {
+    body.dataset.lectureKey = lectureKey;
+    const codeLines = Array.isArray(lecture.lines) ? lecture.lines : [];
+    const codeHtml = codeLines.map((ln, idx) => {
+      const n = idx + 1;
+      return `<div class="xl-cline" id="XL${n}"><span class="xl-cln">${n}</span><span class="xl-clc">${esc(ln)}</span><span class="xl-tag-slot" id="XLT${n}"></span></div>`;
+    }).join("");
+    body.innerHTML = `
+      <div class="xl-workspace">
+        <section class="xl-code-pane" aria-label="전체 파일 코드와 참조 화살표">
+          <div class="xl-pane-bar">
+            <span class="xl-pane-file mono">${esc(lecture.file || meta.file || "")}</span>
+            <span class="xl-pane-legend">
+              <span><span class="xl-legend-dot cur" aria-hidden="true"></span>실행 중</span>
+              <span><span class="xl-legend-dot ref" aria-hidden="true"></span>참조 위치</span>
+            </span>
+          </div>
+          <div class="xl-code-scroll" id="xrayCodeScroll">
+            <div class="xl-code-inner mono" id="xrayCodeInner">
+              <svg id="xrayRefSvg" aria-hidden="true"></svg>
+              <div id="xrayCodeView">${codeHtml}</div>
+            </div>
+          </div>
+        </section>
+        <section class="xl-board-pane" id="xrayBoardPane" aria-label="코드 강의 보드"></section>
+      </div>
+    `;
+  }
+
+  XRAY_LECTURE_STEP = Math.max(0, Math.min(XRAY_LECTURE_STEP, steps.length - 1));
+  const st = steps[XRAY_LECTURE_STEP];
+
+  const stackHtml = (st.call_stack || []).map((item, i, arr) =>
+    `${i > 0 ? '<span class="xl-stack-sep">→</span>' : ''}<span class="xl-stack-pill mono ${i === arr.length - 1 ? "top" : ""}">${esc(item)}</span>`
+  ).join("");
+
+  const chainHtml = (st.chain || []).map((c, i) => {
+    const role = String(c.role || "");
+    const rCls = (role.includes("참조") || role.includes("별명") || role.includes("스키마") || role.includes("다른 파일"))
+      ? "role-ref"
+      : ((role.includes("저장") || role.includes("반환") || role.includes("완료")) ? "role-save" : "");
+    const locTitle = (c.file && c.file_line) ? `${c.file}:${c.file_line}` : `${c.line}줄`;
+    return `
+      ${i > 0 ? '<div class="xl-chain-arrow" aria-hidden="true">→</div>' : ''}
+      <button type="button" class="xl-chain-card ${rCls}" data-xl-focus="${Number(c.line) || 1}" title="${esc(locTitle)}">
+        <div class="xl-chain-role">
+          <span>${esc(role)}</span>
+          <span class="xl-chain-loc mono">${esc(formatXrayChainLoc(c))}</span>
+        </div>
+        <div class="xl-chain-name mono">${esc(c.name)}</div>
+        <div class="xl-chain-detail">${esc(c.detail)}</div>
+      </button>
+    `;
+  }).join("");
+
+  const memList = st.memory || [];
+  const memHtml = memList.length ? memList.map(m => {
+    const accCls = m.access === "write" ? "acc-write" : (m.access === "read" ? "acc-read" : "");
+    const badge = m.access === "write"
+      ? `<span class="xl-mem-badge write">새로 저장</span>`
+      : (m.access === "read"
+        ? `<span class="xl-mem-badge read">값 참조 중</span>`
+        : `<span class="xl-mem-type">${esc(m.type)}</span>`);
+    return `
+      <div class="xl-mem-card ${accCls}" data-xl-focus="${Number(m.def_line) || 1}">
+        <div class="xl-mem-head mono">
+          <span>${esc(m.name)}</span>
+          ${badge}
+        </div>
+        <div class="xl-mem-origin">${esc(m.origin)}</div>
+        ${(m.fields || []).map(f => `
+          <div class="xl-mem-row mono">
+            <span class="xl-mem-k">${esc(f.k)}</span>
+            <span class="xl-mem-v">${esc(f.v)}</span>
+          </div>
+        `).join("")}
+      </div>
+    `;
+  }).join("") : '<div class="xl-sec-sub">아직 메모리에 생성된 변수가 없습니다. [다음 ▶]을 눌러 시작하세요.</div>';
+
+  const board = document.getElementById("xrayBoardPane");
+  if (board) {
+    board.innerHTML = `
+      <div class="xl-sec">
+        <div class="xl-controls">
+          <div class="xl-ctrl-group">
+            <button type="button" class="xl-btn" data-xact="prev">◀ 이전</button>
+            <button type="button" class="xl-btn primary" data-xact="toggle">${XRAY_LECTURE_TIMER ? "⏸ 강의 정지" : "▶ 강의 자동 재생"}</button>
+            <button type="button" class="xl-btn" data-xact="next">다음 ▶</button>
+            <select id="xrayLectureSpeed" class="xl-speed" aria-label="강의 재생 속도">
+              <option value="3200" ${XRAY_LECTURE_SPEED === 3200 ? "selected" : ""}>보통</option>
+              <option value="4800" ${XRAY_LECTURE_SPEED === 4800 ? "selected" : ""}>천천히</option>
+              <option value="1800" ${XRAY_LECTURE_SPEED === 1800 ? "selected" : ""}>빠르게</option>
+            </select>
+          </div>
+          <span class="xl-step-counter mono">STEP ${XRAY_LECTURE_STEP + 1} / ${steps.length}</span>
+        </div>
+
+        <div class="xl-stack-bar">
+          <span class="xl-stack-label">실행 위치(Call Stack):</span>
+          ${stackHtml}
+        </div>
+
+        <div class="xl-lecture-board">
+          <div class="xl-lecture-kicker">
+            <span>코드 강의 해설 · ${Number(st.line) || 1}번 줄 실행 중</span>
+            <span>${(st.refs || []).length ? "왼쪽 노란 화살표가 참조 위치입니다" : ""}</span>
+          </div>
+          <div class="xl-lecture-title">${esc(st.lecture_title)}</div>
+          <div class="xl-lecture-script">${esc(st.lecture_script)}</div>
+        </div>
+
+        <div class="xl-step-chips">
+          ${steps.map((s, i) => `<button type="button" class="xl-chip ${i === XRAY_LECTURE_STEP ? "active" : ""}" data-xstep="${i}">${esc(s.stage_label)}</button>`).join("")}
+        </div>
+      </div>
+
+      <div class="xl-sec">
+        <div class="xl-sec-h">
+          <span>이 줄의 변수 · 함수 참조 흐름</span>
+          <span class="xl-sec-sub">카드를 누르면 좌측 코드 해당 줄로 이동</span>
+        </div>
+        <div class="xl-chain-flow">${chainHtml}</div>
+      </div>
+
+      <div class="xl-sec">
+        <div class="xl-sec-h">
+          <span>실시간 메모리 상자</span>
+          <span class="xl-sec-sub">노랑 = 값 참조 중 · 초록 = 새로 저장</span>
+        </div>
+        <div class="xl-mem-grid">${memHtml}</div>
+      </div>
+    `;
+  }
+
+  highlightXrayLectureLines(st.line, st.refs || []);
 }
 
 function renderXrayTab() {
   if (!XRAY_DATA) return;
   const body = document.getElementById("xrayBody");
 
-  if (XRAY_TAB === "flow") {
-    const nodes = XRAY_DATA.flowchart;
-    body.innerHTML = `
-      <div class="sec-head" style="margin-bottom:var(--space-3);">
-        <div>
-          <div class="sec-head-desc">함수 내부의 분기·DB 작업·반환 흐름을 순서대로 보여 줍니다. 항목을 클릭하면 원본 줄로 이동합니다.</div>
-        </div>
-        <div class="seg-toggle">
-          <button class="seg-btn ${XRAY_FLOW_MODE === 'all' ? 'active' : ''}" onclick="setFlowMode('all')">전체 흐름</button>
-          <button class="seg-btn ${XRAY_FLOW_MODE === 'happy' ? 'active' : ''}" onclick="setFlowMode('happy')">정상 성공 길</button>
-          <button class="seg-btn ${XRAY_FLOW_MODE === 'error' ? 'active' : ''}" onclick="setFlowMode('error')">에러 탈출 길</button>
-        </div>
-      </div>
-      <div class="flow-wrap">
-        ${nodes.map((n, idx) => {
-          const isDim = (XRAY_FLOW_MODE === "happy" && n.path_type === "error") || (XRAY_FLOW_MODE === "error" && n.path_type === "happy");
-          return `${idx > 0 ? '<div class="flow-arrow">↓</div>' : ''}
-            <div class="flow-node k-${esc(n.kind)} ${isDim ? 'dim' : ''}" onclick="closeXray(); jumpCode('${esc(XRAY_DATA.meta.file)}', ${n.line});">
-              <span class="flow-dot" aria-hidden="true"></span>
-              <div class="flow-head">
-                <strong class="flow-title">${esc(stripEmoji(n.title))}</strong>
-                <span class="flow-line mono">L${n.line}</span>
-              </div>
-              <div style="font-size:var(--fs-desc);color:var(--muted);margin-top:var(--space-1);">${esc(n.detail)}</div>
-              <pre class="flow-code mono">${esc(n.code)}</pre>
-              ${n.yes_label ? `<div class="branch-pills"><span class="branch-pill">${esc(n.yes_label)}</span><span class="branch-pill">${esc(n.no_label)}</span></div>` : ""}
-            </div>`;
-        }).join("")}
-      </div>`;
+  if (XRAY_TAB === "lecture") {
+    renderXrayLecture();
     return;
   }
 
-  if (XRAY_TAB === "sim") {
-    const steps = XRAY_DATA.simulation;
-    if (!steps.length) { body.innerHTML = `<div class="empty-state">시뮬레이션할 실행 단계가 없습니다.</div>`; return; }
-    const cur = steps[Math.min(XRAY_SIM_IDX, steps.length - 1)];
-    body.innerHTML = `
-      <div class="sec-head" style="margin-bottom:var(--space-3);">
-        <div style="display:flex;gap:var(--space-2);align-items:center;flex-wrap:wrap;">
-          <button class="btn btn-ghost" onclick="stepXraySim(-1)" ${XRAY_SIM_IDX <= 0 ? "disabled" : ""}>이전</button>
-          <button class="btn btn-ghost" onclick="stepXraySim(1)" ${XRAY_SIM_IDX >= steps.length - 1 ? "disabled" : ""}>다음 단계</button>
-          <button class="btn btn-ghost" onclick="togglePlayXraySim()">${XRAY_SIM_TIMER ? "일시정지" : "자동 재생"}</button>
-          <span style="font-size:var(--fs-desc);color:var(--muted);margin-left:var(--space-1);">단계 <b style="color:var(--text);font-weight:600;">${XRAY_SIM_IDX + 1}</b> / ${steps.length}</span>
-        </div>
-        <span style="font-size:var(--fs-desc);color:var(--gold);">강조 테두리 = 방금 값이 바뀐 변수</span>
-      </div>
-      <div class="sim-banner">
-        <strong style="font-size:var(--fs-body);font-weight:600;color:var(--text);">${esc(cur.title)}</strong>
-        <div style="font-size:var(--fs-desc);color:var(--muted);margin-top:var(--space-1);line-height:1.55;">${esc(cur.explanation)}</div>
-      </div>
-      <div class="sim-grid">
-        <div>
-          <div style="font-size:var(--fs-desc);font-weight:600;color:var(--muted);margin-bottom:var(--space-2);">현재 실행 줄 (L${cur.line})</div>
-          <div class="code-box mono" style="max-height:420px;">
-            ${XRAY_DATA.source_lines.map(sl => `<div class="cline ${sl.no === cur.line ? "hl" : ""}"><span class="cln">${sl.no}</span><span class="clc">${esc(sl.text)}</span></div>`).join("")}
-          </div>
-        </div>
-        <div>
-          <div style="font-size:var(--fs-desc);font-weight:600;color:var(--muted);margin-bottom:var(--space-2);">파이썬 메모리 상자</div>
-          ${cur.memory.map(m => `
-            <div class="mem-box ${m.changed ? "changed" : ""}">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:var(--space-2);">
-                <strong class="mono" style="color:${m.changed ? "var(--gold)" : "var(--accent)"};font-size:var(--fs-body);font-weight:600;">${esc(m.name)}</strong>
-                <span class="mini-chip">${esc(m.type)}</span>
-              </div>
-              <div class="mono text-path" style="font-size:var(--fs-desc);color:var(--text);margin-top:var(--space-1);">${esc(m.value)}</div>
-              <div style="font-size:var(--fs-meta);color:var(--muted);margin-top:var(--space-1);">${esc(m.note)}</div>
-            </div>`).join("")}
-        </div>
-      </div>`;
-    return;
-  }
+  body.classList.remove("is-lecture");
+  delete body.dataset.lectureKey;
 
   if (XRAY_TAB === "oneliner") {
     const list = XRAY_DATA.oneliners;
@@ -401,19 +622,86 @@ function renderXrayTab() {
   }
 }
 
-function setFlowMode(m) { XRAY_FLOW_MODE = m; renderXrayTab(); }
-function stepXraySim(d) { if (!XRAY_DATA) return; XRAY_SIM_IDX = Math.max(0, Math.min(XRAY_DATA.simulation.length - 1, XRAY_SIM_IDX + d)); renderXrayTab(); }
-function stopXraySim() { if (XRAY_SIM_TIMER) { clearInterval(XRAY_SIM_TIMER); XRAY_SIM_TIMER = null; } }
-function togglePlayXraySim() {
-  if (XRAY_SIM_TIMER) { stopXraySim(); renderXrayTab(); return; }
-  if (!XRAY_DATA || !XRAY_DATA.simulation.length) return;
-  if (XRAY_SIM_IDX >= XRAY_DATA.simulation.length - 1) XRAY_SIM_IDX = 0;
-  XRAY_SIM_TIMER = setInterval(() => {
-    if (!XRAY_DATA || XRAY_SIM_IDX >= XRAY_DATA.simulation.length - 1) { stopXraySim(); renderXrayTab(); return; }
-    XRAY_SIM_IDX++; renderXrayTab();
-  }, 1500);
-  renderXrayTab();
+function stopXrayLecture() {
+  if (XRAY_LECTURE_TIMER) {
+    clearInterval(XRAY_LECTURE_TIMER);
+    XRAY_LECTURE_TIMER = null;
+  }
 }
+
+function stepXrayLecture(delta) {
+  stopXrayLecture();
+  const steps = (XRAY_DATA && XRAY_DATA.lecture && XRAY_DATA.lecture.steps) || [];
+  if (!steps.length) return;
+  XRAY_LECTURE_STEP = (XRAY_LECTURE_STEP + delta + steps.length) % steps.length;
+  renderXrayLecture();
+}
+
+function jumpXrayLectureStep(idx) {
+  stopXrayLecture();
+  const steps = (XRAY_DATA && XRAY_DATA.lecture && XRAY_DATA.lecture.steps) || [];
+  if (!steps.length) return;
+  XRAY_LECTURE_STEP = Math.max(0, Math.min(idx, steps.length - 1));
+  renderXrayLecture();
+}
+
+function toggleXrayLecture() {
+  if (XRAY_LECTURE_TIMER) { stopXrayLecture(); renderXrayLecture(); return; }
+  const steps = (XRAY_DATA && XRAY_DATA.lecture && XRAY_DATA.lecture.steps) || [];
+  if (!steps.length) return;
+  if (XRAY_LECTURE_STEP >= steps.length - 1) XRAY_LECTURE_STEP = 0;
+  XRAY_LECTURE_TIMER = setInterval(() => {
+    const curSteps = (XRAY_DATA && XRAY_DATA.lecture && XRAY_DATA.lecture.steps) || [];
+    if (!curSteps.length || XRAY_LECTURE_STEP + 1 >= curSteps.length) {
+      stopXrayLecture();
+      renderXrayLecture();
+      return;
+    }
+    XRAY_LECTURE_STEP++;
+    renderXrayLecture();
+  }, XRAY_LECTURE_SPEED);
+  renderXrayLecture();
+}
+
+const _xrayBodyEl = document.getElementById("xrayBody");
+if (_xrayBodyEl) {
+  _xrayBodyEl.addEventListener("click", (e) => {
+    const actBtn = e.target.closest("[data-xact]");
+    if (actBtn) {
+      const act = actBtn.dataset.xact;
+      if (act === "prev") stepXrayLecture(-1);
+      else if (act === "next") stepXrayLecture(1);
+      else if (act === "toggle") toggleXrayLecture();
+      return;
+    }
+    const stepBtn = e.target.closest("[data-xstep]");
+    if (stepBtn) {
+      jumpXrayLectureStep(Number(stepBtn.dataset.xstep) || 0);
+      return;
+    }
+    const focusEl = e.target.closest("[data-xl-focus]");
+    if (focusEl) {
+      const ln = Number(focusEl.dataset.xlFocus) || 1;
+      highlightXrayLectureLines(ln, []);
+    }
+  });
+  _xrayBodyEl.addEventListener("change", (e) => {
+    if (e.target && e.target.id === "xrayLectureSpeed") {
+      XRAY_LECTURE_SPEED = Number(e.target.value) || 3200;
+      if (XRAY_LECTURE_TIMER) {
+        stopXrayLecture();
+        toggleXrayLecture();
+      }
+    }
+  });
+}
+
+window.addEventListener("resize", () => {
+  const bg = document.getElementById("xrayBg");
+  if (XRAY_TAB === "lecture" && bg && bg.classList.contains("open")) {
+    xrayScheduleArrows();
+  }
+});
 
 function injectDrawerXrayBar() {
   const body = document.getElementById("drawerBody");

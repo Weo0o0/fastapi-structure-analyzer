@@ -70,7 +70,7 @@
   .xray-chip:hover { background: var(--raised); color: var(--accent); border-color: var(--accent); }
   .xray-modal {
     background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
-    width: min(920px, 96vw); height: auto; max-height: min(88vh, 860px);
+    width: min(1320px, 96vw); height: auto; max-height: min(88vh, 860px);
     display: flex; flex-direction: column; overflow: hidden;
     box-shadow: 0 8px 24px rgba(0,0,0,0.45);
   }
@@ -145,3 +145,193 @@
     padding: var(--space-2) var(--space-3); font-size: var(--fs-desc); color: var(--muted); line-height: 1.6;
   }
 /* ui-polish:end */
+
+/* xray-lecture:start */
+  .xray-body.is-lecture {
+    padding: 0; overflow: hidden; display: flex; flex-direction: column;
+  }
+  .xl-workspace {
+    display: grid; grid-template-columns: minmax(400px, 47%) minmax(0, 1fr);
+    flex: 1 1 auto; height: min(76vh, 750px); min-height: 480px; overflow: hidden;
+  }
+  @media (max-width: 960px) {
+    .xl-workspace { grid-template-columns: 1fr; height: auto; overflow-y: auto; }
+    .xl-code-pane { max-height: 360px; border-right: none; border-bottom: 1px solid var(--line); }
+  }
+  .xl-code-pane {
+    display: flex; flex-direction: column; min-width: 0; min-height: 0;
+    background: var(--code-bg); border-right: 1px solid var(--line); overflow: hidden;
+  }
+  .xl-pane-bar {
+    padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line);
+    background: var(--surface); flex-shrink: 0;
+    display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap;
+  }
+  .xl-pane-file { font-size: var(--fs-desc); font-weight: 600; color: var(--text); word-break: break-all; }
+  .xl-pane-legend { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-meta); color: var(--muted); }
+  .xl-legend-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  .xl-legend-dot.cur { background: var(--accent); }
+  .xl-legend-dot.ref { background: var(--gold); }
+  .xl-code-scroll {
+    flex: 1 1 auto; min-height: 0; overflow: auto; position: relative;
+    padding: var(--space-2) 0 var(--space-5); color-scheme: dark;
+  }
+  .xl-code-inner { position: relative; padding-left: 38px; font-size: var(--fs-code); line-height: 1.6; min-width: max-content; }
+  svg#xrayRefSvg {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    pointer-events: none; z-index: 6; overflow: visible;
+  }
+  .xl-cline {
+    display: flex; align-items: baseline; padding: 1px var(--space-3) 1px 6px;
+    border-left: 3px solid transparent; position: relative; z-index: 2;
+  }
+  .xl-cline.active-line {
+    background: color-mix(in srgb, var(--accent) 18%, var(--code-bg));
+    border-left-color: var(--accent);
+  }
+  .xl-cline.ref-line {
+    background: color-mix(in srgb, var(--gold) 16%, var(--code-bg));
+    border-left-color: var(--gold);
+  }
+  .xl-cln { width: 32px; flex-shrink: 0; text-align: right; padding-right: 10px; color: var(--muted); user-select: none; }
+  .xl-cline.active-line .xl-cln { color: var(--accent); font-weight: 700; }
+  .xl-cline.ref-line .xl-cln { color: var(--gold); font-weight: 700; }
+  .xl-clc { white-space: pre; color: var(--text); }
+  .xl-tag-slot { display: inline-flex; align-items: center; margin-left: 10px; flex-shrink: 0; }
+  .xl-tag {
+    font-size: var(--fs-meta); font-weight: 600; padding: 1px 6px; border-radius: 4px; white-space: nowrap;
+  }
+  .xl-tag.cur {
+    background: color-mix(in srgb, var(--accent) 22%, var(--surface));
+    color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+  }
+  .xl-tag.ref {
+    background: color-mix(in srgb, var(--gold) 22%, var(--surface));
+    color: var(--gold); border: 1px solid color-mix(in srgb, var(--gold) 55%, var(--line));
+  }
+
+  .xl-board-pane {
+    display: flex; flex-direction: column; gap: 10px;
+    min-width: 0; min-height: 0; overflow-y: auto; color-scheme: dark;
+    padding: var(--space-3) var(--space-4); background: var(--bg);
+  }
+  .xl-sec {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 6px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: var(--space-2);
+  }
+  .xl-sec-h {
+    font-size: var(--fs-desc); font-weight: 700; color: var(--accent);
+    display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap;
+  }
+  .xl-sec-sub { font-weight: 400; font-size: var(--fs-meta); color: var(--muted); }
+  .xl-controls {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap;
+  }
+  .xl-ctrl-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .xl-btn {
+    background: var(--raised); border: 1px solid var(--line); color: var(--text);
+    border-radius: 6px; padding: 4px 10px; font-size: var(--fs-desc); font-weight: 600; cursor: pointer;
+  }
+  .xl-btn:hover { border-color: var(--accent); background: var(--card-hover); }
+  .xl-btn.primary {
+    background: color-mix(in srgb, var(--accent) 22%, var(--raised));
+    border-color: var(--accent); color: var(--text);
+  }
+  .xl-btn.active {
+    background: color-mix(in srgb, var(--accent) 24%, var(--surface));
+    border-color: var(--accent); color: var(--accent);
+  }
+  .xl-speed {
+    background: var(--raised); border: 1px solid var(--line); color: var(--text);
+    border-radius: 6px; padding: 4px 8px; font-size: var(--fs-meta); cursor: pointer;
+  }
+  .xl-step-counter { font-size: var(--fs-desc); font-weight: 700; color: var(--accent); }
+  .xl-stack-bar {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 6px 10px; background: var(--code-bg); border: 1px solid var(--line);
+    border-radius: 6px; font-size: var(--fs-meta);
+  }
+  .xl-stack-label { color: var(--muted); font-weight: 600; }
+  .xl-stack-sep { color: var(--muted); }
+  .xl-stack-pill {
+    padding: 2px 8px; border-radius: 4px; background: var(--raised); border: 1px solid var(--line); color: var(--text);
+  }
+  .xl-stack-pill.top {
+    background: color-mix(in srgb, var(--accent) 22%, var(--raised));
+    border-color: var(--accent); color: var(--text); font-weight: 700;
+  }
+  .xl-lecture-board {
+    background: var(--code-bg); border: 1px solid var(--line); border-left: 4px solid var(--accent);
+    border-radius: 6px; padding: var(--space-3);
+  }
+  .xl-lecture-kicker {
+    font-size: var(--fs-meta); font-weight: 700; color: var(--accent); margin-bottom: 4px;
+    display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); flex-wrap: wrap;
+  }
+  .xl-lecture-title { font-size: 14px; font-weight: 700; color: var(--text); margin-bottom: 6px; }
+  .xl-lecture-script { font-size: var(--fs-body); color: var(--text); line-height: 1.65; }
+  .xl-step-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .xl-chip {
+    background: var(--raised); border: 1px solid var(--line); color: var(--muted);
+    border-radius: 6px; padding: 3px 9px; font-size: var(--fs-meta); font-weight: 600; cursor: pointer;
+  }
+  .xl-chip:hover { color: var(--text); border-color: var(--accent); }
+  .xl-chip.active {
+    background: color-mix(in srgb, var(--accent) 22%, var(--raised));
+    border-color: var(--accent); color: var(--text);
+  }
+
+  .xl-chain-flow { display: flex; align-items: stretch; gap: 6px; overflow-x: auto; padding-bottom: 4px; color-scheme: dark; }
+  .xl-chain-card {
+    flex: 1 1 0; min-width: 152px; background: var(--raised); border: 1px solid var(--line);
+    border-top: 3px solid var(--accent); border-radius: 6px; padding: 8px 10px; cursor: pointer;
+    display: flex; flex-direction: column; gap: 3px; text-align: left;
+  }
+  .xl-chain-card:hover { border-color: var(--accent); background: var(--card-hover); }
+  .xl-chain-card.role-ref { border-top-color: var(--gold); }
+  .xl-chain-card.role-save { border-top-color: var(--green); }
+  .xl-chain-role {
+    font-size: var(--fs-meta); font-weight: 700; color: var(--muted);
+    display: flex; justify-content: space-between; align-items: baseline; gap: 4px; flex-wrap: wrap;
+  }
+  .xl-chain-loc { color: var(--muted); overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+  .xl-chain-name { font-size: var(--fs-desc); font-weight: 700; color: var(--text); word-break: break-all; }
+  .xl-chain-detail { font-size: var(--fs-meta); color: var(--muted); line-height: 1.45; }
+  .xl-chain-arrow { display: flex; align-items: center; color: var(--accent); font-weight: 700; font-size: 14px; flex-shrink: 0; }
+
+  .xl-mem-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: var(--space-2); }
+  .xl-mem-card {
+    background: var(--raised); border: 1.5px solid var(--line); border-radius: 6px;
+    padding: 8px 10px; cursor: pointer; display: flex; flex-direction: column; gap: 4px;
+  }
+  .xl-mem-card:hover { border-color: var(--accent); }
+  .xl-mem-card.acc-write {
+    border-color: var(--green);
+    background: color-mix(in srgb, var(--green) 14%, var(--raised));
+  }
+  .xl-mem-card.acc-read {
+    border-color: var(--gold);
+    background: color-mix(in srgb, var(--gold) 14%, var(--raised));
+  }
+  .xl-mem-head {
+    font-size: var(--fs-desc); font-weight: 700; color: var(--accent);
+    display: flex; justify-content: space-between; align-items: center; gap: 6px;
+  }
+  .xl-mem-badge { font-size: var(--fs-meta); padding: 1px 6px; border-radius: 4px; font-weight: 700; white-space: nowrap; }
+  .xl-mem-badge.write {
+    background: color-mix(in srgb, var(--green) 24%, var(--surface));
+    color: var(--green);
+  }
+  .xl-mem-badge.read {
+    background: color-mix(in srgb, var(--gold) 24%, var(--surface));
+    color: var(--gold);
+  }
+  .xl-mem-type { font-size: var(--fs-meta); color: var(--muted); font-weight: 500; }
+  .xl-mem-origin { font-size: var(--fs-meta); color: var(--muted); line-height: 1.4; }
+  .xl-mem-row {
+    display: flex; justify-content: space-between; gap: var(--space-2);
+    font-size: var(--fs-meta); padding: 2px 6px; border-radius: 4px; background: var(--code-bg);
+  }
+  .xl-mem-k { color: var(--accent); flex-shrink: 0; }
+  .xl-mem-v { color: var(--text); text-align: right; word-break: break-all; }
+/* xray-lecture:end */
