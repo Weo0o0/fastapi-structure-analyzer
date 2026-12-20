@@ -796,3 +796,60 @@
     .af-list { scroll-behavior: auto; }
   }
 /* live-alert-feed:end */
+
+/* glossary-tooltip:start */
+.glossary-tip-toggle[aria-pressed="true"] {
+  color: var(--accent);
+}
+.glossary-tip-toggle[aria-pressed="true"]::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.glossary-term,
+.glossary-tok {
+  border-bottom: 1px dotted var(--muted);
+  cursor: help;
+}
+#glossaryTip {
+  position: fixed;
+  z-index: 95;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+#glossaryTip[hidden] {
+  display: none !important;
+}
+#glossaryTip .gt-label {
+  display: block;
+  font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: var(--accent);
+  margin-bottom: 4px;
+}
+#glossaryTip .gt-meaning {
+  display: block;
+  color: var(--text);
+}
+#glossaryTip .gt-point {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+}
+#glossaryTip .gt-point-label {
+  color: var(--gold);
+}
+/* glossary-tooltip:end */
