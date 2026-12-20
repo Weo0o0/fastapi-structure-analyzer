@@ -2243,3 +2243,489 @@ if (_afOrigApplyFlash) {
 renderAlertFeed();
 pollAlertFeedLogs(true);
 /* live-alert-feed:end */
+
+/* glossary-tooltip:start */
+
+const GLOSSARY_TIP_KEY = "codemap_glossary_tooltip";
+let GLOSSARY_TIP_ON = false;
+let GLOSSARY_TIP_EL = null;
+let GLOSSARY_TIP_TARGET = null;
+let GLOSSARY_TIP_OBSERVER = null;
+let GLOSSARY_TIP_DECORATING = false;
+let GLOSSARY_TIP_PENDING = false;
+
+function glossaryTipReadSaved() {
+  try {
+    return localStorage.getItem(GLOSSARY_TIP_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function glossaryTipWriteSaved(on) {
+  try { localStorage.setItem(GLOSSARY_TIP_KEY, on ? "1" : "0"); } catch {}
+}
+
+function glossaryTipEsc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({
+    "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"
+  }[c]));
+}
+
+function glossaryTipLookup(kind, key) {
+  if (kind === "term") return GLOSSARY_TERMS[key] || null;
+  if (kind === "tok") return GLOSSARY_TOKEN_DICT[key] || null;
+  return null;
+}
+
+function glossaryTipEnsureEl() {
+  if (GLOSSARY_TIP_EL && GLOSSARY_TIP_EL.isConnected) return GLOSSARY_TIP_EL;
+  if (typeof document === "undefined" || typeof document.createElement !== "function") return null;
+  if (!document.body || typeof document.body.appendChild !== "function") return null;
+  let el;
+  try { el = document.createElement("div"); } catch { return null; }
+  if (!el || typeof el.setAttribute !== "function") return null;
+  el.id = "glossaryTip";
+  el.setAttribute("role", "tooltip");
+  el.hidden = true;
+  document.body.appendChild(el);
+  GLOSSARY_TIP_EL = el;
+  return el;
+}
+
+function glossaryTipHide() {
+  const el = glossaryTipEnsureEl();
+  if (GLOSSARY_TIP_TARGET && GLOSSARY_TIP_TARGET.removeAttribute) {
+    GLOSSARY_TIP_TARGET.removeAttribute("aria-describedby");
+    GLOSSARY_TIP_TARGET = null;
+  }
+  if (!el) return;
+  el.hidden = true;
+  el.textContent = "";
+}
+
+function glossaryTipPosition(target) {
+  const el = glossaryTipEnsureEl();
+  if (!el || !target || !target.getBoundingClientRect) return;
+  const r = target.getBoundingClientRect();
+  const vw = window.innerWidth || 1024;
+  const vh = window.innerHeight || 768;
+  const pw = el.offsetWidth || 320;
+  const ph = el.offsetHeight || 120;
+  let left = r.left;
+  if (left + pw > vw - 12) left = Math.max(12, r.left - pw - 8);
+  if (left + pw > vw - 12) left = Math.max(12, vw - pw - 12);
+  if (left < 12) left = 12;
+  let top = r.bottom + 8;
+  if (top + ph > vh - 12) top = r.top - ph - 8;
+  if (top + ph > vh - 12) top = Math.max(12, vh - ph - 12);
+  if (top < 12) top = 12;
+  el.style.left = Math.round(left) + "px";
+  el.style.top = Math.round(top) + "px";
+}
+
+function glossaryTipShow(target) {
+  if (!GLOSSARY_TIP_ON || !target) return;
+  const kind = target.classList && target.classList.contains("glossary-tok") ? "tok" : "term";
+  const key = (target.getAttribute && target.getAttribute("data-glossary-key")) || "";
+  const item = glossaryTipLookup(kind, key);
+  if (!item) return;
+  const el = glossaryTipEnsureEl();
+  if (!el) return;
+  el.replaceChildren();
+  const label = document.createElement("span");
+  label.className = "gt-label";
+  label.textContent = item.label || key;
+  const meaning = document.createElement("span");
+  meaning.className = "gt-meaning";
+  meaning.textContent = item.meaning || "";
+  const point = document.createElement("span");
+  point.className = "gt-point";
+  const pointLabel = document.createElement("span");
+  pointLabel.className = "gt-point-label";
+  pointLabel.textContent = "포인트: ";
+  point.appendChild(pointLabel);
+  point.appendChild(document.createTextNode(item.point || ""));
+  el.appendChild(label);
+  el.appendChild(meaning);
+  el.appendChild(point);
+  el.hidden = false;
+  if (GLOSSARY_TIP_TARGET && GLOSSARY_TIP_TARGET !== target) {
+    GLOSSARY_TIP_TARGET.removeAttribute("aria-describedby");
+  }
+  GLOSSARY_TIP_TARGET = target;
+  target.setAttribute("aria-describedby", "glossaryTip");
+  glossaryTipPosition(target);
+}
+
+function glossaryTipIsSkippableTextNode(node) {
+  if (!node || node.nodeType !== Node.TEXT_NODE) return true;
+  if (!node.nodeValue || !node.nodeValue.trim()) return true;
+  const p = node.parentElement;
+  if (!p) return true;
+  if (p.closest(".glossary-term, .glossary-tok, #glossaryTip")) return true;
+  const tag = p.tagName;
+  if (["SCRIPT", "STYLE", "TEXTAREA", "INPUT", "SELECT", "OPTION", "NOSCRIPT"].includes(tag)) return true;
+  if (p.closest("script, style, textarea, input, select, option, svg, noscript")) return true;
+  if (p.isContentEditable) return true;
+  return false;
+}
+
+function glossaryTipMatchTokens(text) {
+  const out = [];
+  GLOSSARY_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = GLOSSARY_TOKEN_RE.exec(text)) !== null) {
+    const key = m[1] || m[2];
+    if (!key) continue;
+    const start = m.index + (m[1] ? 0 : 0);
+    const end = start + key.length;
+    // status는 status. 만 허용 (정규식 lookahead로 보장)
+    if (key === "status" && text[end] !== ".") continue;
+    out.push({ start, end, key, kind: "tok" });
+  }
+  return out;
+}
+
+function glossaryTipAsciiWord(ch) {
+  return /[A-Za-z0-9_]/.test(ch || "");
+}
+
+function glossaryTipMatchTerms(text) {
+  const out = [];
+  const lower = text.toLowerCase();
+  for (const key of GLOSSARY_TERM_KEYS) {
+    let from = 0;
+    const needle = key.toLowerCase();
+    while (from <= text.length) {
+      const idx = lower.indexOf(needle, from);
+      if (idx === -1) break;
+      const end = idx + key.length;
+      from = idx + 1;
+      const before = idx > 0 ? text[idx - 1] : "";
+      const after = end < text.length ? text[end] : "";
+      const ascii = /^[A-Za-z0-9-]+$/.test(key);
+      if (ascii) {
+        if (glossaryTipAsciiWord(before) || glossaryTipAsciiWord(after)) continue;
+      } else {
+        if (/[A-Za-z0-9_가-힣]/.test(before) || /[A-Za-z0-9_가-힣]/.test(after)) continue;
+      }
+      if (out.some(r => !(end <= r.start || idx >= r.end))) continue;
+      out.push({ start: idx, end, key, kind: "term" });
+    }
+  }
+  out.sort((a, b) => a.start - b.start || b.end - a.end);
+  return out;
+}
+
+function glossaryTipBuildMatches(text, mode) {
+  let ranges = mode === "code" ? glossaryTipMatchTokens(text) : glossaryTipMatchTerms(text);
+  ranges = ranges.filter(r => r.start >= 0 && r.end > r.start && r.end <= text.length);
+  ranges.sort((a, b) => a.start - b.start || b.end - a.end);
+  const merged = [];
+  for (const r of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r.start < last.end) continue;
+    merged.push(r);
+  }
+  return merged;
+}
+
+function glossaryTipDecorateTextNode(node, mode) {
+  if (glossaryTipIsSkippableTextNode(node)) return 0;
+  const text = node.nodeValue || "";
+  const matches = glossaryTipBuildMatches(text, mode);
+  if (!matches.length) return 0;
+  const frag = document.createDocumentFragment();
+  let pos = 0;
+  for (const m of matches) {
+    if (m.start > pos) frag.appendChild(document.createTextNode(text.slice(pos, m.start)));
+    const span = document.createElement("span");
+    span.className = m.kind === "tok" ? "glossary-tok" : "glossary-term";
+    span.setAttribute("data-glossary-key", m.key);
+    span.setAttribute("tabindex", "0");
+    span.textContent = text.slice(m.start, m.end);
+    frag.appendChild(span);
+    pos = m.end;
+  }
+  if (pos < text.length) frag.appendChild(document.createTextNode(text.slice(pos)));
+  node.parentNode.replaceChild(frag, node);
+  return matches.length;
+}
+function glossaryTipShouldSkipElement(el) {
+  if (!el || el.nodeType !== Node.ELEMENT_NODE) return true;
+  if (el.closest(".glossary-term, .glossary-tok, #glossaryTip")) return true;
+  const tag = el.tagName;
+  if (["SCRIPT", "STYLE", "TEXTAREA", "INPUT", "SELECT", "OPTION", "NOSCRIPT", "SVG"].includes(tag)) return true;
+  if (el.closest("script, style, textarea, input, select, option, svg, noscript")) return true;
+  if (el.isContentEditable) return true;
+  return false;
+}
+
+function glossaryTipWalk(root) {
+  if (!root || !GLOSSARY_TIP_ON) return 0;
+  let count = 0;
+  const elements = [];
+  if (root.nodeType === Node.ELEMENT_NODE) elements.push(root);
+  if (root.querySelectorAll) {
+    root.querySelectorAll(".clc, .xl-clc, pre.mini-pre, pre.focus-code").forEach(el => elements.push(el));
+  }
+  const seenBlocks = new Set();
+  for (const el of elements) {
+    if (!el || !el.isConnected || seenBlocks.has(el)) continue;
+    seenBlocks.add(el);
+    if (glossaryTipShouldSkipElement(el)) continue;
+    const isCode = el.matches && el.matches(".clc, .xl-clc, pre.mini-pre, pre.focus-code");
+    const mode = isCode ? "code" : "term";
+    if (!isCode) continue;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (glossaryTipIsSkippableTextNode(node)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) count += glossaryTipDecorateTextNode(node, mode);
+  }
+
+  const termRoot = root.nodeType === Node.ELEMENT_NODE ? root : document.body;
+  const walker = document.createTreeWalker(termRoot, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (glossaryTipIsSkippableTextNode(node)) return NodeFilter.FILTER_REJECT;
+      const p = node.parentElement;
+      if (!p) return NodeFilter.FILTER_REJECT;
+      if (p.closest(".clc, .xl-clc, pre, code, .code-box, .mini-pre, .flow-code")) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+  const termNodes = [];
+  while (walker.nextNode()) termNodes.push(walker.currentNode);
+  for (const node of termNodes) count += glossaryTipDecorateTextNode(node, "term");
+  return count;
+}
+
+function glossaryTipUnwrap(root) {
+  const scope = root && root.querySelectorAll ? root : document;
+  const nodes = Array.from(scope.querySelectorAll(".glossary-term, .glossary-tok"));
+  for (const el of nodes) {
+    const text = document.createTextNode(el.textContent || "");
+    el.replaceWith(text);
+  }
+  // merge adjacent text nodes for stability
+  const parents = new Set();
+  for (const n of nodes) {
+    if (n.parentNode) parents.add(n.parentNode);
+  }
+  for (const p of parents) {
+    if (p && p.isConnected && p.normalize) p.normalize();
+  }
+  glossaryTipHide();
+}
+
+function glossaryTipDecorateAll() {
+  if (!GLOSSARY_TIP_ON || GLOSSARY_TIP_DECORATING) return;
+  if (typeof document === "undefined" || !document.body) return;
+  GLOSSARY_TIP_DECORATING = true;
+  if (GLOSSARY_TIP_OBSERVER) GLOSSARY_TIP_OBSERVER.disconnect();
+  try {
+    glossaryTipWalk(document.body);
+  } finally {
+    GLOSSARY_TIP_DECORATING = false;
+    if (GLOSSARY_TIP_OBSERVER && GLOSSARY_TIP_ON && document.body) {
+      GLOSSARY_TIP_OBSERVER.observe(document.body, { childList: true, subtree: true });
+    }
+  }
+}
+
+function glossaryTipSchedule() {
+  if (!GLOSSARY_TIP_ON || GLOSSARY_TIP_PENDING) return;
+  GLOSSARY_TIP_PENDING = true;
+  const run = () => {
+    GLOSSARY_TIP_PENDING = false;
+    glossaryTipDecorateAll();
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+  else setTimeout(run, 0);
+}
+
+function glossaryTipSetEnabled(on) {
+  GLOSSARY_TIP_ON = Boolean(on);
+  const btn = (typeof document !== "undefined" && document.getElementById) ? document.getElementById("glossaryTipToggle") : null;
+  if (btn && typeof btn.setAttribute === "function") btn.setAttribute("aria-pressed", GLOSSARY_TIP_ON ? "true" : "false");
+  if (typeof document !== "undefined" && document.body && document.body.classList) {
+    document.body.classList.toggle("glossary-tips-on", GLOSSARY_TIP_ON);
+  }
+  glossaryTipWriteSaved(GLOSSARY_TIP_ON);
+  if (GLOSSARY_TIP_ON) {
+    glossaryTipEnsureEl();
+    glossaryTipDecorateAll();
+    if (!GLOSSARY_TIP_OBSERVER) {
+      GLOSSARY_TIP_OBSERVER = new MutationObserver((mutations) => {
+        if (!GLOSSARY_TIP_ON || GLOSSARY_TIP_DECORATING) return;
+        for (const m of mutations) {
+          if (m.type !== "childList") continue;
+          for (const node of m.addedNodes) {
+            if (node.nodeType === Node.ELEMENT_NODE) {
+              if (node.classList && (node.classList.contains("glossary-term") || node.classList.contains("glossary-tok") || node.id === "glossaryTip")) continue;
+            }
+            if (node.nodeType === Node.TEXT_NODE) {
+              const p = node.parentElement;
+              if (p && p.closest && p.closest(".glossary-term, .glossary-tok, #glossaryTip")) continue;
+            }
+            glossaryTipSchedule();
+            return;
+          }
+        }
+      });
+    }
+    GLOSSARY_TIP_OBSERVER.observe(document.body, { childList: true, subtree: true });
+  } else {
+    if (GLOSSARY_TIP_OBSERVER) GLOSSARY_TIP_OBSERVER.disconnect();
+    if (typeof document !== "undefined") glossaryTipUnwrap(document);
+  }
+}
+
+function glossaryTipInit() {
+  if (typeof document === "undefined" || !document.getElementById || !document.body) return;
+  if (typeof document.createElement !== "function") return;
+  const btn = document.getElementById("glossaryTipToggle");
+  if (btn && typeof btn.setAttribute === "function") btn.setAttribute("aria-pressed", "false");
+  glossaryTipEnsureEl();
+  glossaryTipSetEnabled(glossaryTipReadSaved());
+}
+const GLOSSARY_TERMS = {
+  "서버 진입": { label: "서버 진입", meaning: "요청이 가장 먼저 들어오는 앱 시작 지점입니다.", point: "여기서 라우터와 미들웨어가 연결되는지 확인합니다." },
+  "설정·인증": { label: "설정·인증", meaning: "환경값과 로그인 확인처럼 공통 규칙을 모아 둔 영역입니다.", point: "비밀값과 인증 방식이 여기서 관리되는지 봅니다." },
+  "API 입구": { label: "API 입구", meaning: "클라이언트 요청이 들어오는 API 함수가 모인 영역입니다.", point: "주소·메서드·입력값이 맞는지 먼저 확인합니다." },
+  "라우터": { label: "라우터", meaning: "요청 주소를 알맞은 처리 함수로 연결해 주는 장치입니다.", point: "URL이 어느 함수로 가는지 따라갈 때 봅니다." },
+  "검사표": { label: "검사표", meaning: "요청이나 응답 데이터 모양을 검사하는 규칙입니다.", point: "필수 값과 타입이 맞는지 여기서 걸러집니다." },
+  "스키마": { label: "스키마", meaning: "데이터가 어떤 필드와 형식을 가져야 하는지 정한 구조입니다.", point: "API 입력·출력 오류를 줄이는 기준입니다." },
+  "핵심 로직": { label: "핵심 로직", meaning: "실제 업무 규칙을 처리하는 중심 코드 영역입니다.", point: "버그가 있을 때 계산과 판단 순서를 확인합니다." },
+  "DB 테이블": { label: "DB 테이블", meaning: "데이터베이스에 같은 종류의 데이터를 행과 열로 저장하는 표입니다.", point: "어떤 정보가 저장되는지 구조를 볼 때 봅니다." },
+  "DB 연결": { label: "DB 연결", meaning: "프로그램이 데이터베이스와 통신할 수 있게 이어 주는 설정입니다.", point: "연결 주소와 세션 생성 위치를 확인합니다." },
+  "마이그레이션": { label: "마이그레이션", meaning: "테이블 구조 변경 이력을 순서대로 기록하고 적용하는 작업입니다.", point: "코드와 DB 구조가 같은 버전인지 확인합니다." },
+  "리비전": { label: "리비전", meaning: "마이그레이션 변경 이력의 한 단계 번호입니다.", point: "어느 변경까지 적용됐는지 추적할 때 봅니다." },
+  "기본키": { label: "기본키", meaning: "테이블에서 각 행을 유일하게 구분하는 값입니다.", point: "같은 행이 중복되지 않게 식별합니다." },
+  "외래키": { label: "외래키", meaning: "다른 테이블의 기본키를 가리켜 관계를 연결하는 값입니다.", point: "어떤 데이터가 서로 연결되는지 확인합니다." },
+  "ERD": { label: "ERD", meaning: "테이블과 관계를 그림으로 보여 주는 데이터 구조도입니다.", point: "테이블 연결과 저장 구조를 한눈에 봅니다." },
+  "의존성": { label: "의존성", meaning: "어떤 코드가 동작하기 위해 함께 필요한 다른 코드나 값입니다.", point: "준비 순서와 공통 기능 재사용을 확인합니다." },
+  "미들웨어": { label: "미들웨어", meaning: "요청이 처리되기 전후에 공통으로 거치는 중간 처리 단계입니다.", point: "인증·로깅·보안 검사 같은 공통 일을 맡습니다." },
+  "공개 API": { label: "공개 API", meaning: "로그인 없이도 호출할 수 있도록 열린 API입니다.", point: "민감한 동작이 공개인지 꼭 확인합니다." },
+  "로그인 필수": { label: "로그인 필수", meaning: "요청 전에 로그인 확인이 필요하다는 뜻입니다.", point: "인증이 없으면 401 응답이 나오는지 봅니다." },
+  "권한·소유자 제한": { label: "권한·소유자 제한", meaning: "로그인뿐 아니라 역할이나 소유자 여부까지 확인하는 상태입니다.", point: "다른 사람 데이터 접근이 막히는지 확인합니다." },
+  "확인 필요": { label: "확인 필요", meaning: "인증처럼 보이지만 실제 로그인 요구 근거는 찾지 못한 상태입니다.", point: "코드를 직접 열어 로그인 검사가 있는지 봅니다." },
+  "공개 쓰기": { label: "공개 쓰기", meaning: "로그인 없이 데이터를 바꾸는 쓰기 요청이 가능한 상태입니다.", point: "악용 위험이 커서 인증 필요 여부를 점검합니다." },
+  "RBAC": { label: "RBAC", meaning: "사용자 역할에 따라 접근 권한을 나누는 방식입니다.", point: "관리자/일반 사용자 권한이 구분되는지 봅니다." },
+  "JWT": { label: "JWT", meaning: "로그인 정보가 담긴 서명된 토큰 형식입니다.", point: "토큰 검증과 만료 처리가 있는지 확인합니다." },
+  "N+1": { label: "N+1", meaning: "목록 조회 뒤 항목마다 추가 조회가 반복되는 느린 패턴입니다.", point: "데이터가 많아지면 응답이 급격히 느려집니다." },
+  "ORM": { label: "ORM", meaning: "파이썬 객체로 데이터베이스 작업을 다루게 해 주는 도구입니다.", point: "SQL을 직접 쓰지 않아도 조회/저장이 가능합니다." },
+  "위험도": { label: "위험도", meaning: "발견된 문제의 심각한 정도를 나타내는 단계입니다.", point: "높은 단계부터 먼저 확인하고 조치합니다." },
+  "CRITICAL": { label: "CRITICAL", meaning: "가장 심각한 위험도입니다. 즉시 확인이 필요한 상태입니다.", point: "비밀 노출이나 큰 보안 문제일 수 있습니다." },
+  "HIGH": { label: "HIGH", meaning: "심각한 위험도입니다. 우선적으로 점검해야 합니다.", point: "악용 가능성이 있어 빠른 조치가 필요합니다." },
+  "MEDIUM": { label: "MEDIUM", meaning: "중간 위험도입니다. 상황에 따라 문제가 될 수 있습니다.", point: "실제 사용 맥락을 보고 보완합니다." },
+  "LOW": { label: "LOW", meaning: "낮은 위험도입니다. 개선하면 좋은 항목입니다.", point: "당장 장애는 아니어도 정리해 두면 좋습니다." },
+  "의심": { label: "의심", meaning: "패턴으로 봤을 때 문제가 될 수 있다는 신호입니다.", point: "단정이 아니므로 실제 코드를 함께 확인합니다." },
+  "감점": { label: "감점", meaning: "진단 항목 때문에 안전 점수에서 깎이는 점수입니다.", point: "위험도가 높을수록 감점도 커집니다." },
+  "가중치": { label: "가중치", meaning: "항목의 중요도를 숫자로 반영한 값입니다.", point: "같은 건수라도 중요한 문제에 더 큰 비중을 둡니다." },
+  "등급": { label: "등급", meaning: "점수를 구간으로 나눠 나타낸 전체 상태 표시입니다.", point: "전체 건강 상태를 빠르게 비교할 때 봅니다." },
+  "안전 점수": { label: "안전 점수", meaning: "진단 결과를 바탕으로 계산한 현재 안전 상태 점수입니다.", point: "점수 계산 방법과 함께 해석해야 합니다." },
+  "커버리지": { label: "커버리지", meaning: "테스트가 코드나 API를 얼마나 확인했는지 보여 주는 비율입니다.", point: "높아도 빠진 중요한 경우가 없는지 봅니다." },
+  "픽스처": { label: "픽스처", meaning: "테스트 전에 미리 준비해 두는 공통 데이터나 상태입니다.", point: "테스트를 같은 조건에서 반복하기 쉽게 합니다." },
+  "오버라이드": { label: "오버라이드", meaning: "기존 동작을 테스트나 설정용 값으로 잠시 바꿔 끼우는 것입니다.", point: "실제 DB 대신 테스트용 의존성을 넣을 때 씁니다." },
+  "마스킹": { label: "마스킹", meaning: "비밀값 일부를 가려서 원문이 그대로 보이지 않게 하는 처리입니다.", point: "토큰·비밀번호 노출을 줄이는 기본 보호입니다." },
+  "탐지 사각지대": { label: "탐지 사각지대", meaning: "현재 진단 규칙이 확인하지 못하는 범위입니다.", point: "사각지대가 있으면 추가 점검이 필요합니다." },
+  "기준점": { label: "기준점", meaning: "나중에 비교하려고 저장해 둔 현재 상태의 기준입니다.", point: "변경 후 무엇이 달라졌는지 볼 때 사용합니다." }
+};
+const GLOSSARY_TOKEN_DICT = {
+  "FastAPI": { label: "FastAPI", meaning: "파이썬으로 API 서버를 빠르게 만드는 웹 프레임워크입니다.", point: "요청 처리 함수와 문서화를 쉽게 연결합니다." },
+  "APIRouter": { label: "APIRouter", meaning: "관련 API들을 묶어 관리하는 FastAPI 라우터 객체입니다.", point: "기능별로 엔드포인트를 나눌 때 사용합니다." },
+  "Depends": { label: "Depends", meaning: "FastAPI가 함수를 실행하기 전에 필요한 값을 준비해서 넣어 주는 표시입니다.", point: "인증 확인이나 DB 세션 준비처럼 공통 일을 모읍니다." },
+  "Security": { label: "Security", meaning: "보안 관련 의존성을 선언하는 FastAPI 도구입니다.", point: "인증 방식 정보를 문서와 검사에 함께 알립니다." },
+  "HTTPException": { label: "HTTPException", meaning: "HTTP 상태 코드와 함께 오류를 돌려보낼 때 쓰는 예외입니다.", point: "잘못된 요청이나 권한 문제를 명확히 알립니다." },
+  "Query": { label: "Query", meaning: "URL의 쿼리 문자열 값을 받는다는 표시입니다.", point: "검색어·페이지 같은 선택 입력을 검증합니다." },
+  "Path": { label: "Path", meaning: "URL 경로에 들어오는 값을 받는다는 표시입니다.", point: "ID처럼 주소 일부로 전달되는 값을 검증합니다." },
+  "Body": { label: "Body", meaning: "요청 본문(JSON 등)에서 값을 받는다는 표시입니다.", point: "POST/PUT 요청 데이터 구조를 확인합니다." },
+  "Header": { label: "Header", meaning: "HTTP 헤더 값을 받는다는 표시입니다.", point: "토큰이나 클라이언트 정보 같은 메타값을 읽습니다." },
+  "Cookie": { label: "Cookie", meaning: "요청에 담긴 쿠키 값을 받는다는 표시입니다.", point: "세션 식별자 같은 브라우저 저장 값을 읽습니다." },
+  "Form": { label: "Form", meaning: "폼 형식으로 전송된 값을 받는다는 표시입니다.", point: "파일 업로드가 아닌 일반 폼 입력에 씁니다." },
+  "File": { label: "File", meaning: "업로드된 파일 데이터를 받는다는 표시입니다.", point: "파일 크기·형식 검사를 함께 설계해야 합니다." },
+  "UploadFile": { label: "UploadFile", meaning: "업로드 파일을 다루기 위한 FastAPI 파일 객체 타입입니다.", point: "파일 이름과 내용을 스트림으로 처리할 수 있습니다." },
+  "Request": { label: "Request", meaning: "들어온 HTTP 요청 전체 정보를 담은 객체입니다.", point: "헤더·클라이언트·상태 같은 원본 요청을 봅니다." },
+  "Response": { label: "Response", meaning: "서버가 돌려줄 HTTP 응답을 다루는 객체입니다.", point: "상태 코드나 헤더를 직접 조정할 때 씁니다." },
+  "BackgroundTasks": { label: "BackgroundTasks", meaning: "응답 후 뒤에서 실행할 작업을 등록하는 도구입니다.", point: "메일 발송처럼 기다릴 필요 없는 일을 맡깁니다." },
+  "status": { label: "status", meaning: "HTTP 상태 코드 상수를 모아 둔 FastAPI 모듈입니다.", point: "숫자 대신 읽기 쉬운 상태 코드 이름을 씁니다." },
+  "OAuth2PasswordBearer": { label: "OAuth2PasswordBearer", meaning: "OAuth2 비밀번호 방식의 토큰 인증 흐름을 돕는 도구입니다.", point: "토큰을 어디서 읽을지 FastAPI에 알려 줍니다." },
+  "BaseModel": { label: "BaseModel", meaning: "Pydantic 데이터 모델의 기본 클래스입니다.", point: "입력 데이터 검증과 타입 변환 기준이 됩니다." },
+  "Field": { label: "Field", meaning: "Pydantic 모델 필드의 조건을 자세히 정하는 도구입니다.", point: "기본값·길이·설명 같은 규칙을 붙입니다." },
+  "Session": { label: "Session", meaning: "데이터베이스와 대화하는 작업 단위 객체입니다.", point: "조회·저장·커밋 같은 DB 작업을 묶어 처리합니다." },
+  "async": { label: "async", meaning: "비동기로 동작하는 함수를 선언하는 파이썬 키워드입니다.", point: "기다리는 작업 중 다른 처리를 진행할 수 있습니다." },
+  "await": { label: "await", meaning: "비동기 작업이 끝날 때까지 기다리는 파이썬 키워드입니다.", point: "async 함수 안에서 비동기 결과를 받을 때 씁니다." },
+  "yield": { label: "yield", meaning: "값을 내보내고 함수 실행을 잠시 멈추는 파이썬 키워드입니다.", point: "의존성에서 정리 코드를 나중에 실행할 때도 씁니다." }
+};
+const GLOSSARY_TERM_KEYS = Object.keys(GLOSSARY_TERMS).sort((a, b) => b.length - a.length);
+const GLOSSARY_TOKEN_KEYS = Object.keys(GLOSSARY_TOKEN_DICT);
+const GLOSSARY_TOKEN_RE = /\b(FastAPI|APIRouter|Depends|Security|HTTPException|Query|Path|Body|Header|Cookie|Form|File|UploadFile|Request|Response|BackgroundTasks|OAuth2PasswordBearer|BaseModel|Field|Session|async|await|yield)\b|(\bstatus)(?=\.)/g;
+
+if (typeof document !== "undefined" && document.addEventListener) {
+  document.addEventListener("click", (e) => {
+    const t = e && e.target;
+    if (!t || typeof t.closest !== "function") return;
+    const toggleBtn = t.closest("[data-glossary-tip-toggle]");
+    if (!toggleBtn) return;
+    glossaryTipSetEnabled(!GLOSSARY_TIP_ON);
+  });
+
+  document.addEventListener("mouseover", (e) => {
+    const t = e && e.target;
+    if (!t || typeof t.closest !== "function") return;
+    const target = t.closest(".glossary-term, .glossary-tok");
+    if (!target) return;
+    glossaryTipShow(target);
+  });
+
+  document.addEventListener("focusin", (e) => {
+    const t = e && e.target;
+    if (!t || typeof t.closest !== "function") return;
+    const target = t.closest(".glossary-term, .glossary-tok");
+    if (!target) return;
+    glossaryTipShow(target);
+  });
+
+  document.addEventListener("mouseout", (e) => {
+    const t = e && e.target;
+    if (!t || typeof t.closest !== "function") return;
+    const target = t.closest(".glossary-term, .glossary-tok");
+    if (!target) return;
+    const to = e.relatedTarget;
+    if (to && target.contains && target.contains(to)) return;
+    if (GLOSSARY_TIP_TARGET === target) glossaryTipHide();
+  });
+
+  document.addEventListener("focusout", (e) => {
+    const t = e && e.target;
+    if (!t || typeof t.closest !== "function") return;
+    const target = t.closest(".glossary-term, .glossary-tok");
+    if (!target) return;
+    if (GLOSSARY_TIP_TARGET === target) glossaryTipHide();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (!e || e.key !== "Escape") return;
+    if (!GLOSSARY_TIP_EL || GLOSSARY_TIP_EL.hidden) return;
+    glossaryTipHide();
+  });
+
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("scroll", () => {
+      if (GLOSSARY_TIP_EL && !GLOSSARY_TIP_EL.hidden) glossaryTipHide();
+    }, true);
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", glossaryTipInit);
+  } else {
+    glossaryTipInit();
+  }
+}
+/* glossary-tooltip:end */
