@@ -27,6 +27,7 @@ from project_root import ensure_import_paths
 
 ensure_import_paths()
 
+import frontend_scan  # noqa: E402
 import local_guard  # noqa: E402
 import studio_legacy  # noqa: E402
 
@@ -76,7 +77,7 @@ def _port_free(port: int) -> bool:
             return False
 
 
-def run_fastapi_server(root: Path, port: int, open_browser: bool) -> int:
+def run_fastapi_server(root: Path, port: int, open_browser: bool, frontend: Path | str | None = None) -> int:
     import uvicorn
 
     from studio_api import create_app
@@ -85,7 +86,7 @@ def run_fastapi_server(root: Path, port: int, open_browser: bool) -> int:
         print(f"⚠️ 포트 {port}를 이미 다른 프로그램이 쓰고 있습니다. -p 8800 처럼 다른 포트를 지정하세요.", file=sys.stderr)
         return 1
 
-    app = create_app(root, port)
+    app = create_app(root, port, frontend=frontend)
     url = f"http://127.0.0.1:{port}"
     print(BANNER.format(url=url, root=root), flush=True)
     if open_browser:
@@ -125,6 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-p", "--port", type=int, default=8765, help="로컬 서버 포트 (기본 8765)")
     parser.add_argument("--no-browser", action="store_true", help="브라우저 자동 실행 끄기")
     parser.add_argument("--legacy", action="store_true", help="FastAPI 없이 표준 라이브러리(http.server) 서버로 실행")
+    parser.add_argument("--frontend", default=None, help="선택: 프론트엔드 폴더 경로 (React·HTML·JS 호출을 백엔드 라우트와 매칭)")
     args = parser.parse_args(argv)
 
     root = ensure_import_paths(args.target or None)
@@ -132,8 +134,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"⚠️ 폴더를 찾을 수 없습니다: {root}", file=sys.stderr)
         return 1
 
+    frontend_dir: Path | None = None
+    if args.frontend is not None:
+        try:
+            frontend_dir = frontend_scan.resolve_frontend_dir(args.frontend)
+        except frontend_scan.FrontendPathError as exc:
+            print(f"⚠️ {exc}", file=sys.stderr)
+            return 1
+
     if args.legacy:
-        studio_legacy.run_legacy_server(root, args.port, open_browser=not args.no_browser)
+        studio_legacy.run_legacy_server(root, args.port, open_browser=not args.no_browser, frontend=frontend_dir)
         return 0
 
     missing = _missing_fastapi_packages()
@@ -141,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         target_txt = f"{args.target} " if args.target else ""
         print(FASTAPI_MISSING_MESSAGE.format(missing=", ".join(missing), target=target_txt), file=sys.stderr)
         return 2
-    return run_fastapi_server(root, args.port, open_browser=not args.no_browser)
+    return run_fastapi_server(root, args.port, open_browser=not args.no_browser, frontend=frontend_dir)
 
 
 if __name__ == "__main__":
