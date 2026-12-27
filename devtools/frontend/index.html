@@ -89,6 +89,10 @@
       <button type="button" class="btn btn-ghost" data-frontend-clear="1">해제</button>
       <span class="frontend-path-error" id="frontendPathError" role="status" aria-live="polite"></span>
     </div>
+    <div class="more-wrap" id="excludeBadgeWrap" hidden>
+      <button type="button" class="btn btn-ghost" id="excludeBadge" data-exclude-badge="1" aria-expanded="false" aria-controls="excludeList" hidden>제외됨 0개</button>
+      <div class="more-menu" id="excludeList"></div>
+    </div>
     <!-- @end -->
 
     <input class="search-box" id="searchBox" type="text" placeholder="파일·API·모델 검색" oninput="applyFilters()" />
