@@ -3080,3 +3080,167 @@ if (typeof document !== "undefined" && document.addEventListener) {
   }
 }
 /* frontend-scan:end */
+
+/* file-exclude:start */
+function validExcludeItems(items) {
+  return Array.isArray(items) && items.length <= 500 && items.every(item =>
+    (item?.kind === "file" || item?.kind === "dir") &&
+    typeof item.path === "string" && item.path.trim() && item.path.length <= 1024 &&
+    !/^(?:[~/]|[a-z]:)|[\0*?\[]|(?:^|\/)\.{1,2}(?:\/|$)/i.test(item.path.trim().replaceAll("\\", "/").replace(/^\.\//, "")));
+}
+
+function buildExcludeListHtml(items) {
+  return items.map(({kind, path}) =>
+    `<div><span>${kind === "dir" ? "폴더" : "파일"} · ${esc(path)}</span>
+      <button type="button" class="btn btn-ghost" data-exclude-restore-kind="${esc(kind)}" data-exclude-restore-path="${esc(path)}">복원</button></div>`
+  ).join("") + '<button type="button" class="btn btn-ghost" data-exclude-restore-all="1">전체 복원</button>';
+}
+
+if (typeof MutationObserver === "function" && document.getElementById("excludeBadgeWrap")) {
+  const wrap = document.getElementById("excludeBadgeWrap");
+  const badge = document.getElementById("excludeBadge");
+  const tree = document.getElementById("treeBody");
+  const stage = document.getElementById("laneStage");
+  const originalFetch = window.fetch.bind(window);
+  let items = [];
+  let busy = false;
+
+  function toggleList(open) {
+    wrap.classList.toggle("open", open);
+    badge.setAttribute("aria-expanded", String(open));
+  }
+
+  async function requestViews(list, views) {
+    const res = await originalFetch("/api/exclusions", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: list, views })
+    });
+    const data = await res.json();
+    if (!res.ok || data.error || views.some(view => !data[view])) throw new Error("제외 요청 실패");
+    return data;
+  }
+
+  const views = new Map([["/api/map", "map"], ["/api/tree", "tree"], ["/api/audit", "audit"], ["/api/rules", "rules"]]);
+  window.fetch = function(input, init) {
+    if (!items.length || (init?.method || input.method || "GET").toUpperCase() !== "GET") return originalFetch(input, init);
+    const url = new URL(input.url || input, document.baseURI);
+    const query = url.searchParams;
+    const view = url.pathname === "/api/diagnosis_report" && query.get("format") === "json"
+      ? "report" : views.get(url.pathname);
+    if (!view || url.origin !== location.origin) return originalFetch(input, init);
+    return requestViews(items, [view]).then(data => Response.json(
+      view === "report" ? data.report[query.get("scope") === "all" ? "all" : "security"] : data[view]
+    ));
+  };
+
+  async function applyExclusions(next) {
+    if (busy || !DATA) return;
+    busy = true;
+    try {
+      const data = await requestViews(next, ["map", "tree"]);
+      if (!validExcludeItems(data.items) || !Array.isArray(data.map.files) || !Array.isArray(data.tree.children)) {
+        throw new Error("제외 응답 형식 오류");
+      }
+      MAP_REQ_SEQ++;
+      DATA = data.map;
+      TREE_DATA = data.tree;
+      populateApiSelect();
+      if (ACTIVE_TRACE) clearTrace();
+      if (SELECTED_FILE && !DATA.files.some(f => f.path === SELECTED_FILE)) closeDrawer();
+      renderAll();
+      renderFileTree();
+      document.getElementById("treeTotalCnt").textContent = String(TREE_DATA.count || 0);
+      items = data.items;
+      try { localStorage.setItem(keyPrefix() + "::excluded", JSON.stringify(items)); } catch {}
+      badge.hidden = wrap.hidden = items.length === 0;
+      badge.textContent = `제외됨 ${items.length}개`;
+      document.getElementById("excludeList").innerHTML = buildExcludeListHtml(items);
+      toggleList(false);
+      AUDIT_DATA = RULES_DATA = null;
+      AUDIT_REPORT_CACHE = {};
+      if (document.getElementById("auditBg").classList.contains("open")) loadAudit();
+      loadMapDiag();
+      loadHealthStrip(true);
+    } catch {
+      showToast("제외 목록을 적용하지 못했습니다. 다시 시도해 주세요.");
+    } finally {
+      busy = false;
+    }
+  }
+
+  function folderPath(row) {
+    const file = row.parentElement.querySelector("[data-tree-path]");
+    const names = [];
+    for (let dir = row.parentElement; dir; dir = dir.parentElement.closest(".tree-dir")) {
+      names.unshift(dir.querySelector(".tree-name").textContent);
+    }
+    return file ? file.dataset.treePath.split("/").slice(0, names.length).join("/") : names.join("/");
+  }
+
+  function attachButtons(root) {
+    root.querySelectorAll(".tree-file-row[data-tree-path], .tree-dir-row, .node-card[data-file]").forEach(row => {
+      if (row.querySelector("[data-exclude-kind]")) return;
+      const dir = row.classList.contains("tree-dir-row");
+      const path = dir ? folderPath(row) : row.dataset.treePath || row.dataset.file;
+      if (!path) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn btn-ghost";
+      button.dataset.excludeKind = dir ? "dir" : "file";
+      button.dataset.excludePath = path;
+      button.textContent = "제외";
+      button.setAttribute("aria-label", path + " 제외");
+      (row.querySelector(".node-title-row") || row).append(button);
+      // 진단 갱신은 카드 내용만 교체하므로 기존 행 처리는 한 번만 감쌉니다.
+      if (!row.dataset.excludeReady) {
+        const handleRow = row.onclick;
+        row.onclick = function(event) {
+          if (!event.target.closest("[data-exclude-kind]")) return handleRow?.call(this, event);
+        };
+        row.dataset.excludeReady = "1";
+      }
+    });
+  }
+
+  for (const root of [tree, stage]) {
+    const observer = new MutationObserver(records => {
+      if (!records.some(r => r.target === root || r.target.classList.contains("node-card"))) return;
+      attachButtons(root);
+      observer.takeRecords();
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    attachButtons(root);
+  }
+
+  document.addEventListener("click", event => {
+    if (!wrap.contains(event.target)) toggleList(false);
+    const button = event.target.closest("button");
+    if (!button) return;
+    const d = button.dataset;
+    if (d.excludeBadge) toggleList(!wrap.classList.contains("open"));
+    else if (d.excludeKind) applyExclusions([...items, { kind: d.excludeKind, path: d.excludePath }]);
+    else if (d.excludeRestoreAll) applyExclusions([]);
+    else if (d.excludeRestoreKind) applyExclusions(items.filter(item =>
+      item.kind !== d.excludeRestoreKind || item.path !== d.excludeRestorePath));
+  }, true);
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && wrap.classList.contains("open")) {
+      toggleList(false);
+      badge.focus();
+    }
+  });
+
+  function restoreExclusions() {
+    if (!DATA || !TREE_DATA) return;
+    startup.disconnect();
+    try {
+      const saved = JSON.parse(localStorage.getItem(keyPrefix() + "::excluded"));
+      if (validExcludeItems(saved) && saved.length) applyExclusions(saved);
+    } catch {}
+  }
+  const startup = new MutationObserver(restoreExclusions);
+  startup.observe(document.getElementById("subStats"), { childList: true });
+  startup.observe(tree, { childList: true });
+  restoreExclusions();
+}
+/* file-exclude:end */
