@@ -8,12 +8,13 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+import frontend_scan
 import live_errors
 import studio_ui
 from project_root import ensure_import_paths
 
 from .security import LocalOnlyGuard
-from .routers import analysis, glossary, live_errors as live_errors_router, pages, project, sandbox, trace, xray
+from .routers import analysis, frontend as frontend_router, glossary, live_errors as live_errors_router, pages, project, sandbox, trace, xray
 
 
 DOCS_DESCRIPTION = """
@@ -67,8 +68,8 @@ def _validation_message(errors: list[dict]) -> str:
     return "요청 값이 올바르지 않습니다 — " + "; ".join(parts)
 
 
-def create_app(root: Path, port: int = 8765) -> FastAPI:
-    """분석 대상 폴더(root)와 스튜디오 포트(port)를 받아 앱을 만듭니다."""
+def create_app(root: Path, port: int = 8765, frontend: Path | str | None = None) -> FastAPI:
+    """분석 대상 폴더(root)와 스튜디오 포트(port), 선택적 프론트 폴더(frontend)를 받아 앱을 만듭니다."""
     root = ensure_import_paths(root)
     # redirect_slashes=False: "/static" → "/static/" 같은 자동 307 이동을 끔 (레거시처럼 그냥 404)
     app = FastAPI(
@@ -85,6 +86,7 @@ def create_app(root: Path, port: int = 8765) -> FastAPI:
     app.state.studio_port = port
     app.state.error_store = live_errors.LiveErrorStore(root)
     app.state.studio_html = studio_ui.build_studio_html()
+    app.state.frontend_state = frontend_scan.FrontendState(frontend)
 
     @app.exception_handler(RequestValidationError)
     async def on_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -96,6 +98,6 @@ def create_app(root: Path, port: int = 8765) -> FastAPI:
     # 로컬 전용 문지기: Host 검사(403) → JSON 전용 POST(415) → 본문 크기(400/411)
     app.add_middleware(LocalOnlyGuard, get_port=lambda: app.state.studio_port)
 
-    for r in (pages, project, xray, glossary, analysis, trace, sandbox, live_errors_router):
+    for r in (pages, project, xray, glossary, analysis, trace, sandbox, live_errors_router, frontend_router):
         app.include_router(r.router)
     return app

@@ -853,3 +853,137 @@
   color: var(--gold);
 }
 /* glossary-tooltip:end */
+
+/* frontend-scan:start */
+.frontend-path-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.frontend-path-input {
+  width: 150px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--text);
+  padding: var(--ctrl-y) var(--ctrl-x);
+  border-radius: 6px;
+  font-size: var(--fs-desc);
+}
+.frontend-path-input:focus { border-color: var(--accent); }
+.frontend-path-group .btn-ghost {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.frontend-path-error {
+  font-size: var(--fs-meta);
+  color: var(--red);
+}
+.frontend-lane { --lane-color: var(--purple); }
+.frontend-lane .lane-sub { word-break: break-all; }
+.frontend-file-card { padding: 8px 10px; }
+.frontend-file-meta {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  margin-top: 4px;
+}
+.frontend-extra {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  padding: 2px 2px 0;
+}
+.frontend-check {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.frontend-check-title {
+  font-size: var(--fs-desc);
+  font-weight: 600;
+  color: var(--text);
+}
+.frontend-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.frontend-risk-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--red);
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.frontend-check-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.frontend-check-subtitle {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  font-weight: 600;
+}
+.frontend-list-row {
+  font-size: var(--fs-meta);
+  color: var(--text);
+  line-height: 1.5;
+  word-break: break-all;
+}
+.frontend-list-method {
+  color: var(--accent);
+  font-weight: 600;
+}
+.frontend-list-loc { color: var(--muted); }
+.frontend-finding {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.frontend-finding-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.frontend-finding-title {
+  font-size: var(--fs-desc);
+  color: var(--text);
+}
+.frontend-finding-snippet {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  word-break: break-all;
+  background: var(--code-bg);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+.frontend-check-note {
+  font-size: var(--fs-meta);
+  color: var(--muted);
+  line-height: 1.55;
+  margin: 0;
+}
+.frontend-edges {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+path.frontend-edge {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1px;
+  stroke-dasharray: 4 4;
+}
+/* frontend-scan:end */

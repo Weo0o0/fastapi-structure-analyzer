@@ -26,6 +26,7 @@ from project_root import ensure_import_paths
 ensure_import_paths()
 
 import frontend_loader
+import frontend_scan
 import local_guard
 import codemap
 import codemap_xray
@@ -51,11 +52,12 @@ MAX_POST_BYTES = 2 * 1024 * 1024
 ALLOWED_HOST_NAMES = local_guard.ALLOWED_HOST_NAMES  # 예전 이름 호환
 
 
-def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
+def build_studio_server(root: Path, port: int, frontend: Path | str | None = None) -> ThreadingHTTPServer:
     """스튜디오 HTTP 서버 객체를 만듭니다 (테스트에서도 재사용). 항상 127.0.0.1에만 바인딩합니다."""
     root = ensure_import_paths(root)
     studio_html_bytes = studio_ui.build_studio_html().encode("utf-8")
     error_store = live_errors.LiveErrorStore(root)
+    frontend_state = frontend_scan.FrontendState(frontend)
 
     class StudioHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any):
@@ -132,6 +134,10 @@ def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
 
             if parsed.path == "/api/map":
                 self._send_json(codemap.scan_project(root))
+                return
+
+            if parsed.path == "/api/frontend":
+                self._send_json(frontend_state.current(root))
                 return
 
             if parsed.path == "/api/tree":
@@ -322,6 +328,20 @@ def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
                 self._send_json({"error": err}, status=400)
                 return
 
+            if parsed.path == "/api/frontend":
+                raw_path = payload.get("path")
+                if not isinstance(raw_path, str):
+                    self._send_json({"error": "path는 문자열이어야 합니다."}, status=400)
+                    return
+                if raw_path == "":
+                    self._send_json(frontend_state.clear())
+                    return
+                try:
+                    self._send_json(frontend_state.connect(root, raw_path))
+                except frontend_scan.FrontendPathError as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
+
             if parsed.path == "/api/sandbox/run":
                 self._send_json(sandbox_proxy.execute_sandbox_request(payload, root=root, studio_port=self.server.server_address[1]))
                 return
@@ -374,9 +394,9 @@ def build_studio_server(root: Path, port: int) -> ThreadingHTTPServer:
     return ThreadingHTTPServer(("127.0.0.1", port), StudioHandler)
 
 
-def run_legacy_server(root: Path, port: int, open_browser: bool):
+def run_legacy_server(root: Path, port: int, open_browser: bool, frontend: Path | str | None = None):
     root = ensure_import_paths(root)
-    server = build_studio_server(root, port)
+    server = build_studio_server(root, port, frontend=frontend)
     url = f"http://127.0.0.1:{server.server_address[1]}"
     print("=" * 76)
     print(f" 🚀 FastAPI 구조 분석기 (레거시 http.server 모드) 실행 중: {url}")
