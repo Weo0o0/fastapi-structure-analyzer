@@ -2729,3 +2729,354 @@ if (typeof document !== "undefined" && document.addEventListener) {
   }
 }
 /* glossary-tooltip:end */
+
+/* frontend-scan:start */
+let frontendScanState = null;
+let frontendScanObserver = null;
+let frontendScanReqSeq = 0;
+let frontendScanRefreshTimer = null;
+
+function frontendScanMode() {
+  return typeof MODE !== "undefined" ? MODE : "lane";
+}
+
+function frontendScanFileName(path) {
+  const p = String(path || "");
+  const i = p.lastIndexOf("/");
+  return i === -1 ? p : p.slice(i + 1);
+}
+
+function frontendScanDir(path) {
+  const p = String(path || "");
+  const i = p.lastIndexOf("/");
+  return i === -1 ? "" : p.slice(0, i);
+}
+
+function frontendScanUnmatchedHtml(u) {
+  const method = String((u && u.method) || "").toUpperCase();
+  const url = String((u && (u.url || u.normalized)) || "");
+  const loc = `${String((u && u.file) || "")}:${Number(u && u.line) || 0}`;
+  return `<div class="frontend-list-row mono"><span class="frontend-list-method">${esc(method)}</span> <span>${esc(url)}</span> <span class="frontend-list-loc">${esc(loc)}</span></div>`;
+}
+
+function frontendScanFindingHtml(f) {
+  const sev = String((f && f.severity) || "").toUpperCase();
+  const sevKey = ["CRITICAL", "HIGH", "MEDIUM", "LOW"].indexOf(sev) >= 0 ? sev : "LOW";
+  const sevKo = { CRITICAL: "치명", HIGH: "높음", MEDIUM: "중간", LOW: "낮음" }[sevKey];
+  const loc = `${String((f && f.file) || "")}:${Number(f && f.line) || 0}`;
+  const detail = f && f.detail ? `<div class="frontend-list-loc">${esc(String(f.detail))}</div>` : "";
+  return `<div class="frontend-finding">
+    <div class="frontend-finding-head">
+      <span class="sev-pill sev-${sevKey}">${esc(sevKo)}</span>
+      <span class="mono">${esc(String((f && f.id) || ""))}</span>
+      <span class="frontend-finding-title">${esc(String((f && f.title) || ""))}</span>
+    </div>
+    <div class="frontend-list-loc mono">${esc(loc)}</div>
+    <code class="frontend-finding-snippet mono">${esc(String((f && f.snippet) || ""))}</code>
+    ${detail}
+  </div>`;
+}
+
+function frontendScanLaneHtml(data) {
+  const d = data && typeof data === "object" ? data : {};
+  const files = Array.isArray(d.files) ? d.files : [];
+  const links = Array.isArray(d.links) ? d.links : [];
+  const unmatched = Array.isArray(d.unmatched) ? d.unmatched : [];
+  const findings = Array.isArray(d.findings) ? d.findings : [];
+  const summary = d.summary && typeof d.summary === "object" ? d.summary : {};
+  const count = (v, fallback) => Number.isFinite(Number(v)) ? Number(v) : fallback;
+  const linkCount = count(summary.links, links.length);
+  const unmatchedCount = count(summary.unmatched, unmatched.length);
+  const findingCount = count(summary.findings, findings.length);
+
+  const active = files.filter(f => (Number(f && f.calls) || 0) > 0 || (Number(f && f.findings) || 0) > 0);
+  const extra = files.length - active.length;
+  const cards = active.map(f => {
+    const path = String((f && f.path) || "");
+    const calls = Number(f && f.calls) || 0;
+    const finds = Number(f && f.findings) || 0;
+    const dir = frontendScanDir(path);
+    return `<div class="node-card frontend-file-card" data-frontend-file="${esc(path)}" tabindex="0" title="${esc(path)}">
+      <div class="node-title-row"><span class="node-name">${esc(frontendScanFileName(path))}</span></div>
+      <div class="node-dir mono">${esc(dir || ".")}</div>
+      <div class="frontend-file-meta mono">호출 ${calls} · 위험 ${finds}</div>
+    </div>`;
+  }).join("");
+  const cardsHtml = active.length
+    ? cards
+    : (files.length ? `<div class="lane-empty">호출·위험이 있는 파일 없음</div>` : `<div class="lane-empty">프론트 파일 없음</div>`);
+  const extraHtml = extra > 0
+    ? `<div class="frontend-extra">${active.length ? `외 ${extra}개 파일` : `파일 ${extra}개`}</div>`
+    : "";
+  const unmatchedHtml = unmatched.length
+    ? `<div class="frontend-check-section">
+        <div class="frontend-check-subtitle">미연결 호출</div>
+        ${unmatched.map(frontendScanUnmatchedHtml).join("")}
+      </div>`
+    : "";
+  const findingsHtml = findings.length
+    ? `<div class="frontend-check-section">
+        <div class="frontend-check-subtitle">프론트 보안 위험</div>
+        ${findings.map(frontendScanFindingHtml).join("")}
+      </div>`
+    : "";
+
+  return `
+    <div class="lane-head frontend-lane-head">
+      <span class="lane-dot" aria-hidden="true"></span>
+      <div>
+        <div class="lane-title">0. 프론트엔드</div>
+        <div class="lane-sub mono" title="${esc(String(d.frontend_path || ""))}">${esc(String(d.frontend_path || ""))}</div>
+      </div>
+    </div>
+    <div class="lane-cards" id="frontendLaneCards">${cardsHtml}${extraHtml}</div>
+    <div class="frontend-check">
+      <div class="frontend-check-title">프론트 점검</div>
+      <div class="frontend-summary">
+        <span class="mini-chip">연결 ${linkCount}</span>
+        <span class="mini-chip">미연결 ${unmatchedCount}</span>
+        <span class="mini-chip"><span class="frontend-risk-dot" aria-hidden="true"></span>프론트 위험 ${findingCount}</span>
+      </div>
+      ${unmatchedHtml}
+      ${findingsHtml}
+      <p class="frontend-check-note">정규식으로 찾은 결과라 동적으로 조립한 주소는 놓칠 수 있습니다. 백엔드 안전 점수에는 반영하지 않습니다.</p>
+    </div>
+    <svg class="frontend-edges" id="frontendEdges"></svg>
+  `;
+}
+
+function frontendScanRemoveLane() {
+  const lane = document.getElementById("frontendLane");
+  if (lane && lane.parentNode) lane.parentNode.removeChild(lane);
+}
+
+function frontendScanDrawEdges() {
+  const lane = document.getElementById("frontendLane");
+  const stage = document.getElementById("laneStage");
+  const svg = document.getElementById("frontendEdges");
+  if (!lane || !stage || !svg) return;
+  const data = frontendScanState;
+  const links = data && Array.isArray(data.links) ? data.links : [];
+  const pairs = [];
+  const seen = new Set();
+  links.forEach(l => {
+    const file = String((l && l.file) || "");
+    const backend = String((l && l.backend_file) || "");
+    if (!file || !backend) return;
+    const key = file + "\n" + backend;
+    if (seen.has(key)) return;
+    seen.add(key);
+    pairs.push({ file, backend });
+  });
+  const stageRect = stage.getBoundingClientRect();
+  const laneRect = lane.getBoundingClientRect();
+  const frontBoxes = {};
+  lane.querySelectorAll("[data-frontend-file]").forEach(el => {
+    const r = el.getBoundingClientRect();
+    frontBoxes[el.getAttribute("data-frontend-file")] = { x: r.left - stageRect.left, y: r.top - stageRect.top, w: r.width, h: r.height };
+  });
+  const backBoxes = {};
+  stage.querySelectorAll(".node-card[data-file]").forEach(el => {
+    const r = el.getBoundingClientRect();
+    if (!r.width && !r.height) return;
+    backBoxes[el.getAttribute("data-file")] = { x: r.left - stageRect.left, y: r.top - stageRect.top, w: r.width, h: r.height };
+  });
+  svg.style.left = (stageRect.left - laneRect.left) + "px";
+  svg.style.top = (stageRect.top - laneRect.top) + "px";
+  svg.setAttribute("width", String(Math.max(stage.scrollWidth, stageRect.width)));
+  svg.setAttribute("height", String(Math.max(stage.scrollHeight, stageRect.height)));
+  const paths = [];
+  pairs.forEach(p => {
+    const a = frontBoxes[p.file];
+    const b = backBoxes[p.backend];
+    if (!a || !b) return;
+    const d = typeof makeCurvePath === "function"
+      ? makeCurvePath(a, b)
+      : `M ${a.x + a.w} ${a.y + a.h / 2} L ${b.x} ${b.y + b.h / 2}`;
+    paths.push(`<path class="frontend-edge" d="${esc(d)}" />`);
+  });
+  svg.innerHTML = paths.join("");
+}
+
+function frontendScanEnsureLane(data) {
+  const stage = document.getElementById("laneStage");
+  if (!stage) return;
+  let lane = document.getElementById("frontendLane");
+  if (!lane || lane.parentNode !== stage || stage.firstChild !== lane) {
+    if (lane && lane.parentNode) lane.parentNode.removeChild(lane);
+    lane = document.createElement("div");
+    lane.id = "frontendLane";
+    lane.className = "lane-col frontend-lane";
+    stage.insertBefore(lane, stage.firstChild);
+  }
+  lane.innerHTML = frontendScanLaneHtml(data);
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(frontendScanDrawEdges);
+  else setTimeout(frontendScanDrawEdges, 0);
+}
+
+function frontendScanWithObserverPaused(fn) {
+  if (frontendScanObserver) frontendScanObserver.disconnect();
+  try {
+    fn();
+  } finally {
+    frontendScanObserveStage();
+  }
+}
+
+function frontendScanObserveStage() {
+  const stage = document.getElementById("laneStage");
+  if (!stage || !frontendScanObserver) return;
+  frontendScanObserver.observe(stage, { childList: true });
+}
+
+function frontendScanRender() {
+  if (!frontendScanState || !frontendScanState.connected || frontendScanMode() !== "lane") {
+    frontendScanWithObserverPaused(frontendScanRemoveLane);
+    return;
+  }
+  frontendScanWithObserverPaused(() => frontendScanEnsureLane(frontendScanState));
+}
+
+function frontendScanScheduleRefresh() {
+  if (frontendScanRefreshTimer) return;
+  frontendScanRefreshTimer = setTimeout(() => {
+    frontendScanRefreshTimer = null;
+    if (frontendScanState && frontendScanState.connected) frontendScanLoad();
+  }, 60);
+}
+
+async function frontendScanLoad() {
+  if (typeof fetch !== "function") return;
+  const seq = ++frontendScanReqSeq;
+  try {
+    const res = await fetch("/api/frontend", { cache: "no-store" });
+    if (seq !== frontendScanReqSeq || !res.ok) return;
+    const payload = await res.json();
+    if (seq !== frontendScanReqSeq) return;
+    if (payload && payload.connected) {
+      frontendScanState = payload;
+      const input = document.getElementById("frontendPathInput");
+      if (input && !input.value && document.activeElement !== input && payload.frontend_path) {
+        input.value = String(payload.frontend_path);
+      }
+    } else {
+      frontendScanState = null;
+    }
+    frontendScanRender();
+  } catch {
+    // 연결 전이면 무시하고 기존 화면을 유지한다.
+  }
+}
+
+async function frontendScanPost(path, options) {
+  const errEl = document.getElementById("frontendPathError");
+  if (errEl) errEl.textContent = "";
+  const seq = ++frontendScanReqSeq;
+  try {
+    const res = await fetch("/api/frontend", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path })
+    });
+    let payload = null;
+    try { payload = await res.json(); } catch { payload = null; }
+    if (seq !== frontendScanReqSeq) return null;
+    if (!res.ok) {
+      if (errEl) {
+        const msg = payload && payload.error ? String(payload.error) : `연결하지 못했습니다 (HTTP ${res.status})`;
+        errEl.textContent = msg;
+      }
+      return null;
+    }
+    if (payload && payload.connected) {
+      frontendScanState = payload;
+    } else {
+      frontendScanState = null;
+      const input = document.getElementById("frontendPathInput");
+      if (input && options && options.clearInput) input.value = "";
+    }
+    frontendScanRender();
+    return payload;
+  } catch {
+    if (errEl) errEl.textContent = "서버에 연결할 수 없습니다.";
+    return null;
+  }
+}
+
+function frontendScanConnect() {
+  const input = document.getElementById("frontendPathInput");
+  const path = input ? input.value.trim() : "";
+  if (!path) {
+    const errEl = document.getElementById("frontendPathError");
+    if (errEl) errEl.textContent = "프론트 폴더 경로를 입력해 주세요.";
+    return;
+  }
+  frontendScanPost(path, { clearInput: false });
+}
+
+function frontendScanClear() {
+  frontendScanPost("", { clearInput: true });
+}
+
+function frontendScanInit() {
+  if (typeof MutationObserver === "function" && !frontendScanObserver) {
+    frontendScanObserver = new MutationObserver(() => {
+      if (frontendScanState && frontendScanState.connected) {
+        const stage = document.getElementById("laneStage");
+        const lane = document.getElementById("frontendLane");
+        const laneOk = stage && lane && lane.parentNode === stage && stage.firstChild === lane;
+        if (frontendScanMode() === "lane" && !laneOk) frontendScanRender();
+        frontendScanScheduleRefresh();
+      }
+    });
+  }
+  frontendScanObserveStage();
+  frontendScanLoad();
+}
+
+if (typeof document !== "undefined" && document.addEventListener) {
+  document.addEventListener("click", (e) => {
+    const t = e && e.target;
+    if (!t || typeof t.closest !== "function") return;
+    if (t.closest("[data-frontend-connect]")) {
+      e.preventDefault();
+      frontendScanConnect();
+      return;
+    }
+    if (t.closest("[data-frontend-clear]")) {
+      e.preventDefault();
+      frontendScanClear();
+      return;
+    }
+    if (t.closest("#btnLane, #btnCanvas, #btnErd")) {
+      if (frontendScanState && frontendScanState.connected) {
+        frontendScanRender();
+        if (frontendScanMode() === "lane") frontendScanScheduleRefresh();
+      }
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    const t = e && e.target;
+    if (!t || t.id !== "frontendPathInput") return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      frontendScanConnect();
+    }
+  });
+
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("resize", () => {
+      if (frontendScanState && frontendScanState.connected && frontendScanMode() === "lane") {
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(frontendScanDrawEdges);
+      }
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", frontendScanInit);
+  } else {
+    frontendScanInit();
+  }
+}
+/* frontend-scan:end */
