@@ -14,7 +14,7 @@ import studio_ui
 from project_root import ensure_import_paths
 
 from .security import LocalOnlyGuard
-from .routers import analysis, frontend as frontend_router, glossary, live_errors as live_errors_router, pages, project, sandbox, trace, xray
+from .routers import analysis, exclusions, frontend as frontend_router, glossary, live_errors as live_errors_router, pages, project, sandbox, trace, xray
 
 
 DOCS_DESCRIPTION = """
@@ -98,6 +98,6 @@ def create_app(root: Path, port: int = 8765, frontend: Path | str | None = None)
     # 로컬 전용 문지기: Host 검사(403) → JSON 전용 POST(415) → 본문 크기(400/411)
     app.add_middleware(LocalOnlyGuard, get_port=lambda: app.state.studio_port)
 
-    for r in (pages, project, xray, glossary, analysis, trace, sandbox, live_errors_router, frontend_router):
+    for r in (pages, project, xray, glossary, analysis, trace, sandbox, live_errors_router, frontend_router, exclusions):
         app.include_router(r.router)
     return app
