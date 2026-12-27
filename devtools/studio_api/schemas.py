@@ -88,6 +88,13 @@ class LogBatchIn(BaseModel):
     entries: list[LogEntryIn] = Field(..., max_length=200, description="로그 항목 목록 (최대 200건)")
 
 
+class FrontendPathIn(BaseModel):
+    """프론트엔드 폴더 경로 연결/해제 요청 (빈 문자열이면 해제)"""
+    model_config = ConfigDict(extra="ignore")
+
+    path: str = Field(..., max_length=4096, description="프론트엔드 폴더 경로 (빈 문자열이면 연결 해제)")
+
+
 # ---------------------------------------------------------------------------
 # 주요 응답 (문서용, 모양은 예전과 동일)
 # ---------------------------------------------------------------------------
