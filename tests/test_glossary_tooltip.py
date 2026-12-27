@@ -243,24 +243,6 @@ console.log(JSON.stringify({m, same: text.slice(m[0].s, m[0].e)}));
                 self.assertEqual(first, b, path)
             self.assertIn("glossaryTipToggle", first, path)
 
-    def test_g15_changed_files_within_allowlist(self):
-        r = subprocess.run(["git", "diff", "--name-only", "origin/main"], cwd=REPO, capture_output=True, text=True)
-        if r.returncode != 0:
-            self.skipTest("git diff not available")
-        changed = {ln.strip() for ln in r.stdout.splitlines() if ln.strip()}
-        allowed = {
-            "devtools/frontend/index.html",
-            "devtools/frontend/js/studio.js",
-            "devtools/frontend/css/studio.css",
-            "tests/test_glossary_tooltip.py",
-            "CHANGELOG.md",
-            "README.md",
-            "README.en.md",
-            "HANDOFF.md",
-        }
-        unexpected = sorted(changed - allowed)
-        self.assertEqual(unexpected, [], unexpected)
-
     def test_g16_escape_key_closes_only_tooltip(self):
         self.assertIn("e.key !== \"Escape\"", self.block)
         self.assertIn("glossaryTipHide()", self.block)

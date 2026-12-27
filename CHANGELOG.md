@@ -2,7 +2,7 @@
 
 - 스튜디오에 선택적 프론트엔드 폴더 경로(`--frontend`, 화면 입력·해제)를 추가해 React(`.js`/`.jsx`/`.ts`/`.tsx`)와 단일 HTML·Vanilla JS의 `fetch`·`axios` 호출을 정규화하고 FastAPI 라우터와 연결합니다. 레인 지도 왼쪽에 프론트 파일 영역과 연결선을 표시하며, 미연결 호출과 프론트 보안 위험 3종은 백엔드 안전 점수와 분리된 목록으로 보여 줍니다.
 - 경로가 비어 있으면 기존 지도·진단·안전 점수는 그대로이고 FastAPI 서버와 `--legacy` 서버가 같은 응답을 줍니다.
-- 테스트: `python -m unittest discover -s tests` (576개)
+- 테스트: `python -m unittest discover -s tests` (575개)
 
 ## 2026-12-20 — 스튜디오 용어 툴팁 토글 추가
 
