@@ -987,3 +987,9 @@ path.frontend-edge {
   stroke-dasharray: 4 4;
 }
 /* frontend-scan:end */
+
+/* file-exclude:start */
+[data-exclude-kind] { padding: 2px 5px; font-size: var(--fs-meta); color: var(--muted); }
+#excludeList { width: min(360px, 90vw); max-height: 50vh; overflow: auto; }
+#excludeList > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-left: 8px; overflow-wrap: anywhere; }
+/* file-exclude:end */

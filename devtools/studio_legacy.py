@@ -323,6 +323,30 @@ def build_studio_server(root: Path, port: int, frontend: Path | str | None = Non
                 self._send_json({"error": "Content-Type: application/json 요청만 허용됩니다."}, status=415)
                 return
             parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/api/exclusions":
+                import importlib.util
+
+                # 대상 프로젝트가 sys.path 앞에 있어도 분석기 모듈만 불러옵니다.
+                spec = importlib.util.spec_from_file_location("exclude_filter", DEVTOOLS_DIR / "exclude_filter.py")
+                exclude_filter = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(exclude_filter)
+                if self.headers.get("Content-Length") is None:
+                    self._send_json({"error": "Content-Length 헤더가 필요합니다."}, status=411)
+                    return
+                try:
+                    payload, err = self._read_json_body()
+                except (ValueError, RecursionError):
+                    self._send_json({"error": "올바른 JSON이 아닙니다."}, status=400)
+                    return
+                if err:
+                    self._send_json({"error": err}, status=400)
+                    return
+                try:
+                    self._send_json(exclude_filter.build_exclusions(root, payload))
+                except exclude_filter.ExclusionError as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                return
+
             payload, err = self._read_json_body()
             if err or payload is None:
                 self._send_json({"error": err}, status=400)
