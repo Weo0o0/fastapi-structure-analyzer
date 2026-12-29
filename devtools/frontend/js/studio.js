@@ -49,7 +49,10 @@ document.addEventListener("keydown", (e) => {
 
 function closeStudioModal(id) {
   const el = document.getElementById(id);
-  if (el) el.classList.remove("open");
+  if (el?.classList.contains("open")) {
+    el.classList.remove("open");
+    if (id === "comprehensiveReportBg") document.getElementById("btnMore").focus();
+  }
 }
 
 const _typeIcon = typeIcon;
@@ -1939,7 +1942,7 @@ if (_stOrigLoadMap) {
 /* health-strip:end */
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") ["deepBg", "auditBg", "sandboxBg", "alembicBg", "liveErrBg"].forEach(closeStudioModal);
+  if (e.key === "Escape") ["deepBg", "auditBg", "sandboxBg", "alembicBg", "liveErrBg", "comprehensiveReportBg"].forEach(closeStudioModal);
 });
 
 loadHealthStrip(false);
@@ -3081,6 +3084,7 @@ if (typeof document !== "undefined" && document.addEventListener) {
 }
 /* frontend-scan:end */
 
+let excludeItemsCurrent = null;
 /* file-exclude:start */
 function validExcludeItems(items) {
   return Array.isArray(items) && items.length <= 500 && items.every(item =>
@@ -3161,6 +3165,8 @@ if (typeof MutationObserver === "function" && document.getElementById("excludeBa
       if (document.getElementById("auditBg").classList.contains("open")) loadAudit();
       loadMapDiag();
       loadHealthStrip(true);
+      excludeItemsCurrent = items.slice();
+      document.dispatchEvent(new CustomEvent("studio-exclusions-changed"));
     } catch {
       showToast("제외 목록을 적용하지 못했습니다. 다시 시도해 주세요.");
     } finally {
@@ -3244,3 +3250,96 @@ if (typeof MutationObserver === "function" && document.getElementById("excludeBa
   restoreExclusions();
 }
 /* file-exclude:end */
+
+/* comprehensive-report:start */
+function renderComprehensiveReport(sections) {
+  return sections.map(({ title, messages, columns, rows }) => `
+    <section class="sec-box">
+      <h2 class="sec-head-title">${esc(title)}</h2>
+      ${messages.map(message => `<p class="empty-state">${esc(message)}</p>`).join("")}
+      ${rows.length ? `<div class="report-table-wrap">
+        <table class="mini-table report-table">
+          <thead><tr>${columns.map(column => `<th scope="col">${esc(column)}</th>`).join("")}</tr></thead>
+          <tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
+        </table>
+      </div>` : ""}
+    </section>`).join("");
+}
+
+function comprehensiveReportItems() {
+  if (Array.isArray(excludeItemsCurrent)) return excludeItemsCurrent;
+  try {
+    const saved = JSON.parse(localStorage.getItem(keyPrefix() + "::excluded"));
+    if (validExcludeItems(saved)) return saved;
+  } catch {}
+  return [];
+}
+
+if (document.getElementById("comprehensiveReportBg")) {
+  const bg = document.getElementById("comprehensiveReportBg");
+  const body = document.getElementById("comprehensiveReportBody");
+  const download = bg.querySelector('[data-cr-action="download"]');
+  let request = 0;
+  let markdown = "";
+
+  async function loadComprehensiveReport() {
+    const seq = ++request;
+    markdown = "";
+    download.disabled = true;
+    body.replaceChildren();
+    if (!bg.classList.contains("open")) return;
+
+    const status = document.createElement("div");
+    status.className = "sec-box";
+    status.textContent = "종합 보고서를 불러오는 중...";
+    body.append(status);
+    const failure = "종합 보고서를 불러오지 못했습니다.";
+    try {
+      const res = await fetch("/api/comprehensive_report", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: comprehensiveReportItems(), format: "json" })
+      });
+      const data = await res.json();
+      if (seq !== request || !bg.classList.contains("open")) return;
+      if (!res.ok || data.error || !Array.isArray(data.document) || typeof data.markdown !== "string") {
+        status.textContent = data.error || failure;
+        return;
+      }
+      body.innerHTML = renderComprehensiveReport(data.document);
+      markdown = data.markdown;
+      download.disabled = false;
+    } catch {
+      status.textContent = failure;
+    }
+  }
+
+  document.addEventListener("studio-exclusions-changed", loadComprehensiveReport);
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab" || !bg.classList.contains("open")) return;
+    const first = bg.querySelector('[data-cr-action="reload"]');
+    if (event.target === (event.shiftKey ? first : body)) {
+      event.preventDefault();
+      (event.shiftKey ? body : first).focus();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-cr-action]")?.dataset.crAction;
+    if (action === "open") {
+      closeMoreMenu();
+      bg.classList.add("open");
+      bg.querySelector('[data-cr-action="reload"]').focus();
+      loadComprehensiveReport();
+    } else if (action === "reload") {
+      loadComprehensiveReport();
+    } else if (action === "close" || event.target === bg) {
+      closeStudioModal("comprehensiveReportBg");
+    } else if (action === "download" && !download.disabled) {
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
+      link.download = "comprehensive-report.md";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 0);
+    }
+  });
+}
+/* comprehensive-report:end */
