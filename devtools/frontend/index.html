@@ -70,6 +70,7 @@
         <!-- @tier studio -->
         <button type="button" class="more-item" role="menuitem" onclick="openDeepAnalysis('auth'); closeMoreMenu()" title="인증·인가, 요청·응답 규칙, 실제 DB, 테스트 범위를 봅니다">API 심층</button>
         <button type="button" class="more-item" role="menuitem" onclick="openAudit(); closeMoreMenu()" title="숨겨진 비밀 값과 위험한 조회, 느린 목록 조회를 점검합니다">진단</button>
+        <button type="button" class="more-item" role="menuitem" data-cr-action="open">종합 보고서</button>
         <button type="button" class="more-item" role="menuitem" onclick="openSandbox(); closeMoreMenu()" title="로컬 서버 API를 직접 호출하고 결과를 확인합니다">API 테스트</button>
         <button type="button" class="more-item" role="menuitem" onclick="openAlembic(); closeMoreMenu()" title="테이블 구조 변화 이력과 코드 차이를 확인합니다">DB 이력</button>
         <button type="button" class="more-item btn-err-idle" role="menuitem" id="btnLiveErr" onclick="openLiveErrors(); closeMoreMenu()" title="실행 중 오류와 로그를 확인합니다">에러 0</button>
@@ -360,6 +361,20 @@
       <button class="stab" data-ltab="config" onclick="loadLiveTab('config')">로깅 설정</button>
     </div>
     <div class="studio-body" id="liveErrBody">불러오는 중...</div>
+  </div>
+</div>
+
+<div class="modal-bg" id="comprehensiveReportBg">
+  <div class="studio-modal" role="dialog" aria-modal="true" aria-labelledby="comprehensiveReportTitle">
+    <div class="studio-head">
+      <strong class="modal-title" id="comprehensiveReportTitle">종합 보고서</strong>
+      <div class="contract-toolbar">
+        <button type="button" class="btn btn-ghost" data-cr-action="reload">다시 불러오기</button>
+        <button type="button" class="btn btn-ghost" data-cr-action="download" disabled>Markdown 내려받기</button>
+        <button type="button" class="btn btn-ghost" data-cr-action="close">닫기 (ESC)</button>
+      </div>
+    </div>
+    <div class="studio-body" id="comprehensiveReportBody" tabindex="0" aria-live="polite"></div>
   </div>
 </div>
 <!-- @end -->
