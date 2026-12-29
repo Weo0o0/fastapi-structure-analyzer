@@ -1490,7 +1490,7 @@ function renderSvgEdges(svg, boxes) {
       if (GLOSSARY_HIGHLIGHT.files.has(e.from) || GLOSSARY_HIGHLIGHT.files.has(e.to)) { cls += " active"; marker = "url(#arr-neon)"; }
       else cls += " dim";
     }
-    pathsHtml += `<path class="${cls}" d="${makeCurvePath(a, b)}" marker-end="${marker}" />`;
+    pathsHtml += `<path class="${cls}" data-edge-type="${esc(e.type)}" d="${makeCurvePath(a, b)}" marker-end="${marker}" />`;
   });
 
   if (hasTrace && ACTIVE_TRACE.trace.length > 1) {
