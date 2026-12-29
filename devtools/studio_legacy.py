@@ -9,6 +9,7 @@ FastAPI 버전(devtools/studio_api)과 같은 경로·같은 JSON·같은 보호
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import sys
 import urllib.parse
@@ -46,6 +47,10 @@ import sandbox_proxy
 import studio_ui
 import testmap_engine
 import trace_engine
+
+spec = importlib.util.spec_from_file_location("comprehensive_report", DEVTOOLS_DIR / "comprehensive_report.py")
+report = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(report)
 
 MAX_POST_BYTES = 2 * 1024 * 1024
 # 브라우저 주소창에 들어올 수 있는 정상 Host 이름 (DNS 리바인딩 공격 차단용)
@@ -345,6 +350,31 @@ def build_studio_server(root: Path, port: int, frontend: Path | str | None = Non
                     self._send_json(exclude_filter.build_exclusions(root, payload))
                 except exclude_filter.ExclusionError as exc:
                     self._send_json({"error": str(exc)}, status=400)
+                return
+
+            if parsed.path == "/api/comprehensive_report":
+                length_text = self.headers.get("Content-Length")
+                if length_text is None:
+                    self._send_json({"error": "Content-Length 헤더가 필요합니다."}, status=411)
+                    return
+                try:
+                    length = int(length_text)
+                except ValueError:
+                    self._send_json({"error": "잘못된 Content-Length 헤더입니다."}, status=400)
+                    return
+                if not 0 <= length <= MAX_POST_BYTES:
+                    self._send_json({"error": "요청 본문 크기가 허용 범위를 초과했습니다."}, status=400)
+                    return
+                try:
+                    items, fmt = report.parse_report_request(self.rfile.read(length))
+                except ValueError as exc:
+                    self._send_json({"error": str(exc)}, status=400)
+                    return
+                result = report.build_comprehensive_report(root, items)
+                if fmt == "md":
+                    self._send_bytes(result["markdown"].encode("utf-8"), report.MD_TYPE, extra_headers=report.MD_HEADERS)
+                else:
+                    self._send_json(result)
                 return
 
             payload, err = self._read_json_body()
