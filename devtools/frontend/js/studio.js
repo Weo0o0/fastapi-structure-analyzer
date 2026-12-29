@@ -3343,3 +3343,114 @@ if (document.getElementById("comprehensiveReportBg")) {
   });
 }
 /* comprehensive-report:end */
+
+/* edge-types:start */
+const EDGE_TYPE_LABELS = {
+  router: "라우터 연결·참조", schema: "스키마 검증", model: "DB 모델 사용",
+  service: "로직 호출", db: "DB 세션 연결", fk: "외래 키(FK)", import: "일반 import"
+};
+const EDGE_TYPES = Object.keys(EDGE_TYPE_LABELS);
+
+function parseEdgeTypeState(raw) {
+  let saved;
+  try { saved = JSON.parse(raw); } catch {}
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) saved = {};
+  const state = {};
+  for (const type of EDGE_TYPES) {
+    state[type] = Object.prototype.hasOwnProperty.call(saved, type) && typeof saved[type] === "boolean"
+      ? saved[type] : type !== "import";
+  }
+  return state;
+}
+
+function countEdgeTypes() {
+  const counts = Object.fromEntries(EDGE_TYPES.map(type => [type, 0]));
+  if (!DATA) return counts;
+  const lanes = MODE === "lane" ? new Set(DATA.lanes.map(lane => lane.id)) : null;
+  const paths = new Set();
+  for (const file of visibleFiles()) {
+    if (!lanes || lanes.has(file.lane)) paths.add(file.path);
+  }
+  for (const {from, to, type} of DATA.edges) {
+    if (Object.prototype.hasOwnProperty.call(counts, type) && paths.has(from) && paths.has(to)) counts[type]++;
+  }
+  return counts;
+}
+
+(function () {
+  const viewport = document.getElementById("mapViewport");
+  const stats = document.getElementById("subStats");
+  if (!viewport || !stats || typeof MutationObserver === "undefined") return;
+
+  let key, state;
+  const legend = document.createElement("section");
+  legend.id = "edgeTypeLegend";
+  legend.innerHTML = `
+    <div><strong>연결선 종류</strong>
+      <button type="button" class="btn btn-ghost" data-edge-legend-collapse="1" aria-expanded="true" aria-controls="edgeTypeLegendList">접기</button>
+    </div>
+    <div id="edgeTypeLegendList">
+      ${EDGE_TYPES.map(type => `
+        <button type="button" class="btn btn-ghost edge-type-item" data-edge-toggle="${esc(type)}"${type === "router" ? ' title="라우터 연결과 라우터 참조를 함께 표시합니다"' : ""}>
+          <svg class="edge-type-sample" width="48" height="10" viewBox="0 0 48 10" aria-hidden="true"><line data-edge-type="${esc(type)}" x1="2" y1="5" x2="46" y2="5" fill="none" stroke-width="2" /></svg>
+          <span>${esc(EDGE_TYPE_LABELS[type])}</span><span class="edge-type-count"></span><span class="edge-type-state"></span>
+        </button>`).join("")}
+      <p>요청 흐름(trace)과 프론트엔드 연결선은 이 범례로 끄지 않습니다.</p>
+    </div>`;
+  viewport.insertBefore(legend, document.getElementById("traceDock"));
+  const list = legend.querySelector("#edgeTypeLegendList");
+  const buttons = list.querySelectorAll("[data-edge-toggle]");
+
+  function syncEdgeTypes() {
+    const hidden = !DATA || MODE === "erd";
+    if (legend.hidden !== hidden) legend.hidden = hidden;
+    if (!DATA) return;
+    const nextKey = keyPrefix() + "::edge_types";
+    if (key !== nextKey) {
+      key = nextKey;
+      let raw = null;
+      try { raw = localStorage.getItem(key); } catch {}
+      state = parseEdgeTypeState(raw);
+    }
+    const counts = countEdgeTypes();
+    for (const button of buttons) {
+      const type = button.dataset.edgeToggle;
+      const enabled = state[type];
+      const attr = "data-hide-edge-" + type;
+      if (enabled && viewport.hasAttribute(attr)) viewport.removeAttribute(attr);
+      if (!enabled && viewport.getAttribute(attr) !== "1") viewport.setAttribute(attr, "1");
+      if (button.getAttribute("aria-pressed") !== String(enabled)) {
+        button.setAttribute("aria-pressed", String(enabled));
+        button.querySelector(".edge-type-state").textContent = enabled ? "켜짐" : "꺼짐";
+      }
+      const count = button.querySelector(".edge-type-count");
+      if (count.textContent !== String(counts[type])) count.textContent = String(counts[type]);
+    }
+  }
+
+  legend.addEventListener("click", e => {
+    e.stopPropagation();
+    const collapse = e.target.closest("[data-edge-legend-collapse]");
+    if (collapse) {
+      list.hidden = !list.hidden;
+      collapse.setAttribute("aria-expanded", String(!list.hidden));
+      collapse.textContent = list.hidden ? "펼치기" : "접기";
+      return;
+    }
+    const button = e.target.closest("[data-edge-toggle]");
+    if (!button || !DATA) return;
+    const type = button.dataset.edgeToggle;
+    if (!EDGE_TYPES.includes(type)) return;
+    state[type] = !state[type];
+    try { localStorage.setItem(key, JSON.stringify(state)); } catch {}
+    syncEdgeTypes();
+  });
+
+  const observer = new MutationObserver(records => {
+    if (records.some(record => !legend.contains(record.target))) syncEdgeTypes();
+  });
+  observer.observe(viewport, { childList: true, subtree: true });
+  observer.observe(stats, { childList: true });
+  syncEdgeTypes();
+})();
+/* edge-types:end */
