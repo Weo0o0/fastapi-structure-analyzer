@@ -3252,17 +3252,62 @@ if (typeof MutationObserver === "function" && document.getElementById("excludeBa
 /* file-exclude:end */
 
 /* comprehensive-report:start */
+function stampComprehensiveReport(data, date) {
+  if (!data || typeof data.analyzed_at !== "string" || typeof data.output_at !== "string"
+      || !Array.isArray(data.document) || typeof data.markdown !== "string") {
+    throw new Error("invalid report payload");
+  }
+  const base = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(base.getTime())) throw new Error("invalid date");
+  const kst = new Date(base.getTime() + 9 * 60 * 60 * 1000);
+  const pad = n => String(n).padStart(2, "0");
+  const stamped = `${kst.getUTCFullYear()}-${pad(kst.getUTCMonth() + 1)}-${pad(kst.getUTCDate())} ${pad(kst.getUTCHours())}:${pad(kst.getUTCMinutes())} KST`;
+
+  let docUpdated = false;
+  const nextDocument = data.document.map(section => {
+    if (!section || section.id !== "summary" || !Array.isArray(section.rows)) return section;
+    let rowUpdated = false;
+    const nextRows = section.rows.map(row => {
+      if (!rowUpdated && Array.isArray(row) && row[0] === "출력 일시") {
+        rowUpdated = true;
+        docUpdated = true;
+        return [row[0], stamped];
+      }
+      return row;
+    });
+    return rowUpdated ? { ...section, rows: nextRows } : section;
+  });
+  if (!docUpdated) throw new Error("missing output time row");
+
+  const lines = data.markdown.split("\n");
+  const analyzedLine = `| 분석 일시 | ${data.analyzed_at} |`;
+  const outputLine = `| 출력 일시 | ${data.output_at} |`;
+  const idx = lines.indexOf(analyzedLine);
+  if (idx === -1 || idx + 1 >= lines.length || lines[idx + 1] !== outputLine) {
+    throw new Error("missing markdown output time line");
+  }
+  lines[idx + 1] = `| 출력 일시 | ${stamped} |`;
+  return { ...data, output_at: stamped, document: nextDocument, markdown: lines.join("\n") };
+}
+
 function renderComprehensiveReport(sections) {
-  return sections.map(({ title, messages, columns, rows }) => `
+  function renderTable(columns, rows, isSummary) {
+    if (!Array.isArray(rows) || !rows.length) return "";
+    return `<div class="report-table-wrap">
+      <table class="mini-table report-table">
+        <thead><tr>${columns.map(column => `<th scope="col">${esc(column)}</th>`).join("")}</tr></thead>
+        <tbody>${rows.map(row => `<tr>${row.map((cell, idx) =>
+          `<td${isSummary && idx === 1 && row[0] === "출력 일시" ? ' data-cr-output-time="1"' : ""}>${esc(cell)}</td>`
+        ).join("")}</tr>`).join("")}</tbody>
+      </table>
+    </div>`;
+  }
+  return sections.map(({ id, level, title, messages, columns, rows, tables }) => `
     <section class="sec-box">
-      <h2 class="sec-head-title">${esc(title)}</h2>
-      ${messages.map(message => `<p class="empty-state">${esc(message)}</p>`).join("")}
-      ${rows.length ? `<div class="report-table-wrap">
-        <table class="mini-table report-table">
-          <thead><tr>${columns.map(column => `<th scope="col">${esc(column)}</th>`).join("")}</tr></thead>
-          <tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
-        </table>
-      </div>` : ""}
+      ${level === 3 ? `<h3>${esc(title)}</h3>` : `<h2 class="sec-head-title">${esc(title)}</h2>`}
+      ${renderTable(columns || [], rows || [], id === "summary")}
+      ${(Array.isArray(tables) ? tables : []).map(t => renderTable(t.columns || [], t.rows || [], false)).join("")}
+      ${(Array.isArray(messages) ? messages : []).map(message => `<p class="empty-state">${esc(message)}</p>`).join("")}
     </section>`).join("");
 }
 
@@ -3280,11 +3325,11 @@ if (document.getElementById("comprehensiveReportBg")) {
   const body = document.getElementById("comprehensiveReportBody");
   const download = bg.querySelector('[data-cr-action="download"]');
   let request = 0;
-  let markdown = "";
+  let currentReport = null;
 
   async function loadComprehensiveReport() {
     const seq = ++request;
-    markdown = "";
+    currentReport = null;
     download.disabled = true;
     body.replaceChildren();
     if (!bg.classList.contains("open")) return;
@@ -3305,8 +3350,9 @@ if (document.getElementById("comprehensiveReportBg")) {
         status.textContent = data.error || failure;
         return;
       }
-      body.innerHTML = renderComprehensiveReport(data.document);
-      markdown = data.markdown;
+      const stamped = stampComprehensiveReport(data, new Date());
+      body.innerHTML = renderComprehensiveReport(stamped.document);
+      currentReport = stamped;
       download.disabled = false;
     } catch {
       status.textContent = failure;
@@ -3334,11 +3380,20 @@ if (document.getElementById("comprehensiveReportBg")) {
     } else if (action === "close" || event.target === bg) {
       closeStudioModal("comprehensiveReportBg");
     } else if (action === "download" && !download.disabled) {
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
-      link.download = "comprehensive-report.md";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 0);
+      try {
+        if (!currentReport) throw new Error("missing report");
+        const stamped = stampComprehensiveReport(currentReport, new Date());
+        currentReport = stamped;
+        const cell = body.querySelector?.("[data-cr-output-time]");
+        if (cell) cell.textContent = stamped.output_at;
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([stamped.markdown], { type: "text/markdown;charset=utf-8" }));
+        link.download = "comprehensive-report.md";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 0);
+      } catch {
+        showToast("종합 보고서를 내려받지 못했습니다. 다시 불러와 주세요.");
+      }
     }
   });
 }
