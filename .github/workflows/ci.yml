@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            samples/mini-library/requirements-dev.txt
+            samples/vuln-demo/requirements-dev.txt
+      - run: python -m pip install -r requirements-dev.txt -r samples/mini-library/requirements-dev.txt -r samples/vuln-demo/requirements-dev.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Python tests
+        run: python -m unittest discover -s tests
+      - name: JavaScript syntax
+        run: |
+          for f in devtools/frontend/js/map.js devtools/frontend/js/studio.js devtools/frontend/js/xray.js; do
+            node --check "$f"
+          done
+      - name: Sample tests
+        run: |
+          (cd samples/mini-library && python -m pytest -q)
+          (cd samples/vuln-demo && python -m pytest -q)
