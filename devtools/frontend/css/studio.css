@@ -1094,3 +1094,15 @@ path.frontend-edge {
 #edgeTypeLegend .edge-type-count { font-variant-numeric: tabular-nums; }
 #edgeTypeLegendList p { margin: 6px; line-height: 1.5; word-break: keep-all; }
 /* edge-types:end */
+
+/* comprehensive-report:start */
+#comprehensiveReportBody h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--text);
+}
+#comprehensiveReportBody .report-table-wrap + .report-table-wrap {
+  margin-top: var(--space-3);
+}
+/* comprehensive-report:end */

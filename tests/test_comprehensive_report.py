@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from studio_servers import HAS_FASTAPI, REPO, SKIP_FASTAPI, server_builders
 from test_frontend_scan import _http_json, _raw_http
 from frontend_loader import load_frontend, render_page
 import comprehensive_report as report
+import studio_legacy
 
 SAMPLE = REPO / "samples/mini-library"
 API = "/api/comprehensive_report"
@@ -29,6 +31,14 @@ STOP = "테스트 분석 중 오류로 중단했습니다(FAKE-detail)"
 
 def rows(data, key):
     return next(s["rows"] for s in data["document"] if s["id"] == key)
+
+
+def sections(data, stage):
+    return [s for s in data["document"] if s["id"].startswith(f"{stage}-")]
+
+
+def explain(section):
+    return dict(section["tables"][0]["rows"])
 
 
 def statuses(data):
@@ -46,6 +56,15 @@ class ReportTests(unittest.TestCase):
         cls.ports = cls.start_servers(SAMPLE, cls.addClassCleanup)
         cls.audit = report.audit_engine.run_audit(SAMPLE)
         cls.findings = {f["id"]: f for f in cls.audit["findings"]}
+
+    def setUp(self):
+        fixed = datetime(2026, 12, 30, 12, 0, tzinfo=report.KST)
+        modules = [report, studio_legacy.report]
+        if HAS_FASTAPI:
+            from studio_api.routers import comprehensive_report as api_report
+            modules.append(api_report.report)
+        for mod in modules:
+            self.enterContext(patch.object(mod, "_report_now", return_value=fixed))
 
     @staticmethod
     def start_servers(root, cleanup):
@@ -102,28 +121,39 @@ class ReportTests(unittest.TestCase):
             unmigrated_tables=[dict(table="new", file="a.py", line=1)],
             unmigrated_columns=[dict(table="new", column="id", file="a.py", line=2)],
             orphan_tables=[dict(table="old")], orphan_columns=[dict(table="books", column="price")])
-        current = rows(self.build(), "current")
-        self.assertEqual([r[3] for r in current[:2]], ["CRITICAL", "HIGH"])
-        self.assertEqual([r[1:3] for r in current[2:]], [
-            ["마이그레이션에 없는 테이블: new", "a.py:1"], ["마이그레이션에 없는 컬럼: new.id", "a.py:2"],
-            ["모델에 없는 컬럼: books.price", "model.py:5"], ["모델에 없는 테이블: old", "rev.py:9"]])
+        current = sections(self.build(), "current")
+        self.assertEqual([explain(s)["위험도 · 판정"].split(" · ")[0] for s in current[:2]], ["CRITICAL", "HIGH"])
+        self.assertEqual([s["title"].rsplit(" — ", 1)[-1] for s in current[:2]], ["SEC-001", "SEC-008"])
+        self.assertEqual(
+            [(s["title"].split(". ", 1)[1], s["rows"][0][1:3]) for s in current[2:]],
+            [
+                ("마이그레이션에 없는 테이블 (1건) — Alembic", ["new", "a.py:1"]),
+                ("마이그레이션에 없는 컬럼 (1건) — Alembic", ["new.id", "a.py:2"]),
+                ("모델에 없는 컬럼 (1건) — Alembic", ["books.price", "model.py:5"]),
+                ("모델에 없는 테이블 (1건) — Alembic", ["old", "rev.py:9"]),
+            ],
+        )
         self.migrations["initialized"] = False
         data = self.build()
-        self.assertEqual(len(rows(data, "current")), 2)
-        self.assertIn(["Alembic", "해당 없음", "해당 없음"], rows(data, "sources"))
+        self.assertEqual(len(sections(data, "current")), 2)
+        self.assertIn(["Alembic", "해당 없음", "해당 없음", "—"], rows(data, "sources"))
 
     def test_r02_potential_audit_findings(self):
         self.engines([self.findings["SEC-003"], self.findings["DES-003"], self.findings["DB-002"],
                       dict(self.findings["SEC-005"], severity="MEDIUM")])
-        potential = rows(self.build(), "potential")
-        self.assertCountEqual([r[1].split()[0] for r in potential], ["SEC-003", "DES-003", "DB-002", "SEC-005"])
-        self.assertEqual([r[3] for r in potential], ["CRITICAL", "MEDIUM", "LOW", "LOW"])
+        potential = sections(self.build(), "potential")
+        self.assertCountEqual([s["title"].rsplit(" — ", 1)[-1] for s in potential],
+                              ["SEC-003", "DES-003", "DB-002", "SEC-005"])
+        self.assertEqual([explain(s)["위험도 · 판정"].split(" · ")[0] for s in potential],
+                         ["CRITICAL", "MEDIUM", "LOW", "LOW"])
 
     def test_r03_untested_endpoints(self):
         self.engines(endpoints=[endpoint(), endpoint("/other", covered=False)])
         self.project["endpoints"][1].update(file="other.py", line=42)
-        self.assertEqual([r[1:3] for r in rows(self.build(), "potential")],
-                         [["GET /other — 테스트 없음", "other.py:42"]])
+        potential = sections(self.build(), "potential")
+        self.assertEqual(len(potential), 1)
+        self.assertIn("테스트 없는 API (1건) — 테스트 지도", potential[0]["title"])
+        self.assertEqual([r[1:3] for r in potential[0]["rows"]], [["GET /other", "other.py:42"]])
         self.mocks["testmap"].assert_called_once_with(SAMPLE, self.project)
 
     def test_r04_auth_gaps(self):
@@ -131,8 +161,13 @@ class ReportTests(unittest.TestCase):
         self.auth.update(warnings=[dict(ROUTE, method="POST")], endpoints=[
             dict(ROUTE, level="PUBLIC"), dict(ROUTE, full_path="/x", level="UNVERIFIED")])
         data = self.build()
-        self.assertEqual([r[1] for r in rows(data, "gap")], ["SEC-014 인가", "POST /books — 인증 없는 쓰기 API"])
-        self.assertEqual([r[1] for r in rows(data, "potential")], ["GET /x — 인증 확인 필요"])
+        gap = sections(data, "gap")
+        self.assertEqual([s["title"].rsplit(" — ", 1)[-1] for s in gap], ["SEC-014", "인증·인가"])
+        self.assertEqual([s["rows"][0][1] for s in gap], ["인가", "POST /books"])
+        potential = sections(data, "potential")
+        self.assertEqual(len(potential), 1)
+        self.assertIn("인증 확인 필요 (1건) — 인증·인가", potential[0]["title"])
+        self.assertEqual(potential[0]["rows"][0][1], "GET /x")
 
     def test_r05_detection_gaps(self):
         self.engines()
@@ -141,14 +176,26 @@ class ReportTests(unittest.TestCase):
         ep = dict(ROUTE, gaps=ids, **{k: dict(status_label="없음", required=True) for k in ids})
         self.detect["endpoints"] = [ep, dict(ep, full_path="/other", gaps=["auth", "rate"],
                                              auth={"status": "NA"}, rate={"required": False})]
-        self.assertCountEqual([r[1] for r in rows(self.build(), "gap")], [f"GET /books — {k} (없음)" for k in ids])
+        gap = sections(self.build(), "gap")
+        self.assertCountEqual([s["title"].split(". ", 1)[1] for s in gap],
+                              [f"{k} 부족 (1건) — 탐지 사각지대" for k in ids])
+        for section in gap:
+            if "log 부족" in section["title"]:
+                self.assertEqual(section["rows"], [["보통", "app/books.py", "GET /books (books.py:12, 없음)", "1"]])
+            else:
+                self.assertEqual(section["rows"], [["1", "GET /books", "app/books.py:12", "없음"]])
 
     def test_r06_contract_status_difference(self):
         self.engines(endpoints=[endpoint(codes=[200, 403, 418])])
-        self.assertEqual(rows(self.build(), "gap"), [[
-            "1", "GET /books — 테스트와 계약서의 차이: 테스트 단언 403, 418 (계약서 상태코드 200, 404)",
-            "app/books.py:24", "-", "API 계약서",
-            "계약서와 다른 상태코드가 나오면 호출하는 쪽이 성공과 실패를 잘못 처리할 수 있습니다."]])
+        gap = sections(self.build(), "gap")
+        self.assertEqual(len(gap), 1)
+        self.assertEqual(gap[0]["title"], "5-1. 테스트와 계약서의 상태코드 차이 (1건) — API 계약서")
+        self.assertEqual(gap[0]["columns"], ["번호", "API", "위치", "테스트가 확인하는 코드", "계약서의 코드"])
+        self.assertEqual(gap[0]["rows"], [["1", "GET /books", "app/books.py:24", "403, 418", "200, 404"]])
+        info = explain(gap[0])
+        self.assertEqual(info["위험도 · 판정"], "위험도 없음 · 의심 (출처: API 계약서)")
+        self.assertEqual(info["왜 위험한지"],
+                         "계약서와 다른 상태코드가 나오면 호출하는 쪽이 성공과 실패를 잘못 처리할 수 있습니다.")
 
     def test_r06a_contract_status_no_difference(self):
         self.engines(endpoints=[endpoint(codes=[200]), endpoint("/other", [418])])
@@ -156,8 +203,8 @@ class ReportTests(unittest.TestCase):
         for codes in ([200], []):
             self.tests["endpoints"][0]["status_asserts"] = codes
             data = self.build()
-            self.assertEqual(rows(data, "gap"), [])
-            self.assertIn(["API 계약서 상태코드 불일치", "완료", "완료"], rows(data, "sources"))
+            self.assertEqual(sections(data, "gap"), [])
+            self.assertIn(["API 계약서 상태코드 불일치", "완료", "0건 (발견 없음)", "—"], rows(data, "sources"))
 
     def test_r06b_contract_status_path_parameters(self):
         path = "/books/{book_id}"
@@ -168,10 +215,10 @@ class ReportTests(unittest.TestCase):
             with self.subTest(paths=paths):
                 self.project["endpoints"] = [dict(ROUTE, full_path=p) for p in paths]
                 self.tests["endpoints"] = [endpoint(p, [401 + i]) for i, p in enumerate(paths)]
-                gaps = rows(self.build(), "gap")
+                gaps = sections(self.build(), "gap")
                 self.assertEqual(len(gaps), int(expected is not None))
                 if expected:
-                    self.assertIn(f"GET {path} — 테스트와 계약서의 차이: 테스트 단언 {expected} (", gaps[0][1])
+                    self.assertEqual(gaps[0]["rows"], [["1", f"GET {path}", "app/books.py:24", str(expected), "200, 404"]])
 
     def test_r06c_contract_status_engine_failure(self):
         self.engines(endpoints=[endpoint(codes=[418]), endpoint("/other", covered=False)])
@@ -182,10 +229,11 @@ class ReportTests(unittest.TestCase):
                 self.mocks[key].side_effect = [result] * len(self.ports)
                 data = self.request({"items": []})
                 self.mocks[key].side_effect = None
-                self.assertEqual(rows(data, "gap"), [])
+                self.assertEqual(sections(data, "gap"), [])
                 self.assertEqual(statuses(data)["contracts"], "failed")
-                self.assertEqual(dict(rows(data, "summary"))["허점"], "0건 (일부 분석하지 못함)")
-                self.assertEqual(len(rows(data, "potential")), int(key == "contracts"))
+                overview = {r[0]: r for r in rows(data, "overview")}
+                self.assertEqual(overview["허점"][1], "0건 (일부 분석하지 못함)")
+                self.assertEqual(sum(len(s["rows"]) for s in sections(data, "potential")), int(key == "contracts"))
 
     def test_r06d_contract_status_exclusion(self):
         self.engines(endpoints=[endpoint(codes=[403, 418])])
@@ -197,12 +245,13 @@ class ReportTests(unittest.TestCase):
                                      ("file", "tests/b.py", "403, 418")]:
             with self.subTest(path=path):
                 data = self.build(dict(kind=kind, path=path))
-                gaps = rows(data, "gap")
+                gaps = sections(data, "gap")
                 self.assertEqual(len(gaps), int(bool(expected)))
-                self.assertEqual(data["markdown"].count("테스트 단언"), len(gaps))
                 if expected:
-                    self.assertIn(f"테스트 단언 {expected} (", gaps[0][1])
-                    self.assertIn(gaps[0][1], data["markdown"])
+                    self.assertEqual(gaps[0]["rows"], [["1", "GET /books", "app/books.py:24", expected, "200, 404"]])
+                    self.assertIn(f"| 1 | GET /books | app/books.py:24 | {expected} | 200, 404 |", data["markdown"])
+                else:
+                    self.assertNotIn("테스트와 계약서의 상태코드 차이", data["markdown"])
 
     def test_r07_priority_and_duplicates(self):
         design = dict(self.findings["DES-001"], verdict="confirmed")
@@ -212,9 +261,16 @@ class ReportTests(unittest.TestCase):
         self.detect.update(signals=[dict(id="log", title="기록")],
                            endpoints=[dict(ROUTE, gaps=["log"], log=dict(status_label="없음"))])
         data = self.build()
-        self.assertEqual([r[4] for r in rows(data, "current")], ["코드 진단"])
-        self.assertEqual([r[4] for r in rows(data, "potential")], ["테스트 지도"])
-        self.assertEqual([r[4] for r in rows(data, "gap")], ["코드 진단", "인증·인가", "탐지 사각지대"])
+        current = sections(data, "current")
+        potential = sections(data, "potential")
+        gap = sections(data, "gap")
+        self.assertEqual(data["summary"]["counts"], {"current": 1, "potential": 1, "gap": 3})
+        self.assertEqual([explain(s)["위험도 · 판정"].rsplit("출처: ", 1)[1].rstrip(")") for s in current],
+                         ["코드 진단"])
+        self.assertEqual([explain(s)["위험도 · 판정"].rsplit("출처: ", 1)[1].rstrip(")") for s in potential],
+                         ["테스트 지도"])
+        self.assertEqual([explain(s)["위험도 · 판정"].rsplit("출처: ", 1)[1].rstrip(")") for s in gap],
+                         ["코드 진단", "인증·인가", "탐지 사각지대"])
 
     def test_r08_risk_sentences(self):
         f = self.findings["SEC-001"]
@@ -224,15 +280,26 @@ class ReportTests(unittest.TestCase):
         self.detect.update(signals=[dict(id="log", title="기록", why="기록\r\n 필요")],
                            endpoints=[dict(ROUTE, gaps=["log"], log=dict(status_label="없음"))])
         data = self.build()
-        self.assertEqual([r[-1] for r in rows(data, "current")], [
-            "첫 설명", "다음", report.rule_catalog.KISA_WHAT["SEC-001"],
-            "확인된 높은 위험의 문제로, 운영 중 데이터 유출이나 서비스 장애로 이어질 수 있습니다."])
-        self.assertEqual(rows(data, "gap")[0][-1], "기록 필요")
-        self.assertEqual(rows(data, "potential")[0][-1],
+        current = sections(data, "current")
+        self.assertEqual(
+            explain(current[0])["왜 위험한지"],
+            " / ".join(["첫 설명", "다음", report.rule_catalog.KISA_WHAT["SEC-001"]]),
+        )
+        self.assertEqual(
+            explain(current[1])["왜 위험한지"],
+            "확인된 높은 위험의 문제로, 운영 중 데이터 유출이나 서비스 장애로 이어질 수 있습니다.",
+        )
+        self.assertEqual(explain(sections(data, "gap")[0])["왜 위험한지"], "기록 필요")
+        self.assertEqual(explain(sections(data, "potential")[0])["왜 위험한지"],
                          "테스트가 없으면 코드를 바꾼 뒤 발생한 오류나 권한 문제를 배포 전에 발견하기 어렵습니다.")
-        for section in data["document"][2:]:
+        for section in data["document"]:
             for row in section["rows"]:
-                self.assertEqual(row[-1].splitlines(), [row[-1]])
+                for cell in row:
+                    self.assertEqual(cell.splitlines(), [cell] if cell else [])
+            for table in section["tables"]:
+                for row in table["rows"]:
+                    for cell in row:
+                        self.assertEqual(cell.splitlines(), [cell] if cell else [])
 
     def test_r09_summary_and_sample_counts(self):
         data = self.build()
@@ -240,13 +307,25 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(data["summary"], {
             "project": "mini-library", "commit": commit, "score": 9, "grade": "D",
             "counts": {"current": 4, "potential": 7, "gap": 20}, "excluded_count": 0})
-        self.assertEqual(dict(rows(data, "summary")), {
-            "프로젝트": "mini-library", "커밋": commit or "(알 수 없음)", "안전 점수": "9 / 100 (D)",
-            "지금 문제": "4건", "잠재적 문제": "7건", "허점": "20건", "제외된 파일·폴더": "0개"})
+        info = dict(rows(data, "summary"))
+        self.assertEqual(info["프로젝트"], "mini-library")
+        if commit:
+            self.assertEqual(info["커밋"], commit)
+        else:
+            self.assertTrue(info["커밋"].startswith("(알 수 없음) — "), info["커밋"])
+        self.assertEqual(info["분석 일시"], "2026-12-30 12:00 KST")
+        self.assertEqual(info["출력 일시"], "2026-12-30 12:00 KST")
+        self.assertEqual(info["분석 방식"], "코드를 실행하지 않고 읽어서 만든 정적 분석")
+        self.assertEqual(info["분석 범위"], "전체 파일 (제외된 파일·폴더 0개)")
+        self.assertEqual(info["안전 점수"], "9 / 100 (D) — 기존 코드 진단 점수 그대로")
+        self.assertEqual([(r[0], r[1], r[2]) for r in rows(data, "overview")], [
+            ("지금 문제", "4건", "4종"), ("잠재적 문제", "7건", "7종"),
+            ("허점", "20건", "5종"), ("합계", "31건", "16종")])
         with tempfile.TemporaryDirectory() as tmp:
             empty = report.build_comprehensive_report(Path(tmp), [])
             self.assertIsNone(empty["summary"]["commit"])
-            self.assertEqual(dict(rows(empty, "summary"))["커밋"], "(알 수 없음)")
+            self.assertEqual(dict(rows(empty, "summary"))["커밋"],
+                             "(알 수 없음) — 프로젝트와 상위 폴더에서 저장소 정보를 찾지 못함")
 
     def test_r10_empty_exclusion_keeps_score(self):
         audit = self.request(path="/api/audit")
@@ -264,11 +343,12 @@ class ReportTests(unittest.TestCase):
         for item in (APP, dict(kind="file", path=ROUTE["file"])):
             data = self.build(item, dict(kind="dir", path="old"), dict(kind="file", path=".env"))
             self.assertEqual(data["summary"]["counts"], {"current": 1, "potential": 0, "gap": 0})
-            self.assertEqual(rows(data, "current")[0][0], "1")
+            self.assertEqual(sections(data, "current")[0]["rows"][0][0], "1")
             self.assertIn("older/x.py:", data["markdown"])
-            self.assertNotRegex(data["markdown"], r"old/|\.env|app/books")
+            self.assertNotRegex(data["markdown"], r"old/|(?<!\w)\.env(?!\w)|app/books")
             self.assertEqual(data["summary"]["excluded_count"], 3)
-            self.assertIn("3개 (파일 1개, 폴더 2개)" if item == APP else "3개 (파일 2개, 폴더 1개)", data["markdown"])
+            self.assertIn("제외된 파일·폴더 3개 (파일 1개, 폴더 2개)" if item == APP
+                          else "제외된 파일·폴더 3개 (파일 2개, 폴더 1개)", data["markdown"])
 
     def test_r12_excluded_score_matches_existing(self):
         audit = self.request({"items": [APP], "views": ["audit"]}, "/api/exclusions")["audit"]
@@ -309,23 +389,26 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(statuses(data), dict(baseline, audit="partial", auth="failed",
                                               testmap="failed", contracts="failed"))
         self.assertIn("일부 진단 규칙 1건", data["markdown"])
-        self.assertEqual(len(rows(data, "current")), 2)
+        self.assertEqual(sum(len(s["rows"]) for s in sections(data, "current")), 2)
         self.assertNotIn("FAKE-detail", json.dumps(data))
 
     def test_r14_markdown_and_download_consistency(self):
         data = self.request({"items": [], "format": "json"})
         lines = data["markdown"].splitlines()
-        self.assertEqual([line[3:] for line in lines if line.startswith("## ")],
-                         [s["title"] for s in data["document"]])
+        def md_cell(value):
+            return re.sub(r"([\\|\[\]`])", r"\\\1", html.escape(value, quote=False))
+        self.assertEqual([line for line in lines if line.startswith(("## ", "### "))], [
+            ("### " if s["level"] == 3 else "## ") + md_cell(s["title"]) for s in data["document"]
+        ])
         expected = []
         for section in data["document"]:
             for message in section["messages"]:
-                self.assertIn(message, lines)
-            if section["rows"]:
-                columns = section["columns"]
-                for row in [columns, ["---"] * len(columns), *section["rows"]]:
-                    cells = [re.sub(r"([\\|\[\]`])", r"\\\1", html.escape(cell, quote=False)) for cell in row]
-                    expected.append("| " + " | ".join(cells) + " |")
+                self.assertIn(md_cell(message), lines)
+            tables = ([section] if section["rows"] else []) + [t for t in section["tables"] if t["rows"]]
+            for table in tables:
+                columns = table["columns"]
+                for row in [columns, ["---"] * len(columns), *table["rows"]]:
+                    expected.append("| " + " | ".join(md_cell(cell) for cell in row) + " |")
         self.assertEqual([line for line in lines if line.startswith("|")], expected)
         for port in self.ports.values():
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
@@ -345,7 +428,7 @@ class ReportTests(unittest.TestCase):
                            snippet="FAKE-snippet")])
         data = self.build()
         self.assertNotIn("FAKE-", json.dumps(data))
-        self.assertIn("[MASKED]", rows(data, "current")[0][-1])
+        self.assertIn("[MASKED]", explain(sections(data, "current")[0])["왜 위험한지"])
         self.assertIn(r"a\|b\\c &lt;img&gt;&amp; \[x\](url) !\[y\](url) \`z\`", data["markdown"])
         self.assertNotIn("<img", data["markdown"])
 
@@ -465,12 +548,21 @@ async function fetch(url, options) {
   assert(html.includes("&lt;img src=x onerror=alert(1)&gt;"));
   const sections = html.split("<section").slice(1);
   assert.equal(sections.length, data.document.length);
-  data.document.forEach(({title, messages, columns, rows}, i) => {
+  const stamped = stampComprehensiveReport(data, new Date());
+  const outMatch = html.match(/data-cr-output-time="1">([^<]+)<\\/td>/);
+  assert(outMatch);
+  stamped.document[0].rows = stamped.document[0].rows.map(r => r[0] === "출력 일시" ? [r[0], outMatch[1]] : r);
+  stamped.document.forEach(({level, title, messages, columns, rows, tables}, i) => {
     const section = sections[i];
-    assert(section.includes(">" + esc(title) + "</h2>"));
+    const tag = level === 3 ? "h3" : "h2";
+    assert(section.includes(">" + esc(title) + "</" + tag + ">"));
     for (const message of messages) assert(section.includes(">" + esc(message) + "</p>"));
     const cells = [...section.matchAll(/<t[hd]([^>]*)>([^<]*)<\\/t[hd]>/g)].map(m => m[2]);
-    assert.deepEqual(cells, rows.length ? [...columns, ...rows.flat()].map(esc) : []);
+    const expected = [];
+    for (const tbl of [...(rows.length ? [{columns, rows}] : []), ...(tables || []).filter(t => t.rows.length)]) {
+      expected.push(...tbl.columns, ...tbl.rows.flat());
+    }
+    assert.deepEqual(cells, expected.map(esc));
   });
   excludeItemsCurrent = [];
   await reload();
